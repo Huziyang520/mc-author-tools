@@ -98,14 +98,15 @@
     });
   }
 
-  /* 站点写的是「客户端需装, 服务端需装」，列表里压缩成两个字 */
+  /* 站点写的是「客户端需装, 服务端需装」「客户端可选, 服务端可选」，列表里压缩成两三个字 */
   function envShort(v) {
     var s = String(v || "");
     if (!s) return "";
-    var c = /客户端需装/.test(s), sw = /服务端需装/.test(s);
-    if (c && sw) return "双端";
-    if (c) return "客户端";
-    if (sw) return "服务端";
+    var hasClient = /客户端/.test(s), hasServer = /服务端/.test(s);
+    var need = /需装/.test(s), optional = /可选/.test(s);
+    if (hasClient && hasServer) return optional && !need ? "双端可选" : "双端";
+    if (hasClient) return optional && !need ? "客户端可选" : "客户端";
+    if (hasServer) return optional && !need ? "服务端可选" : "服务端";
     return s;
   }
 
@@ -265,14 +266,17 @@
   .row-right{text-align:right;flex:0 0 auto;min-width:84px}
   .row-num{font-size:12.5px;font-weight:650;font-variant-numeric:tabular-nums}
   .row-cap{font-size:10px;color:var(--txt4);margin-top:2px}
+  .row-cap2{font-size:10px;color:var(--txt4);margin-top:1px;font-variant-numeric:tabular-nums}
   .tag{display:inline-block;padding:0 5px;border-radius:5px;font-size:10px;margin-right:4px;
     background:var(--track);color:var(--txt3);line-height:16px;vertical-align:1px}
   .tag.ok{background:rgba(70,211,154,.16);color:var(--pos)}
   .tag.warn{background:rgba(255,193,86,.18);color:var(--warn)}
   .tag.bad{background:rgba(255,107,107,.14);color:var(--neg)}
 
-  .cmt{padding:9px 8px;border-radius:10px;border-bottom:1px solid var(--line-soft)}
+  .cmt{display:block;padding:9px 8px;border-radius:10px;border-bottom:1px solid var(--line-soft);
+    color:inherit;text-decoration:none;cursor:pointer}
   .cmt:hover{background:var(--hover)}
+  .cmt:hover .cmt-text{color:var(--txt)}
   .cmt-top{display:flex;align-items:center;gap:7px;font-size:10.5px;color:var(--txt4);flex-wrap:nowrap;overflow:hidden}
   .cmt-mod{flex:none;padding:0 5px;border-radius:5px;background:var(--accent-bg);color:var(--accent);
     max-width:110px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -295,6 +299,8 @@
     color:var(--txt2);font-size:11px;cursor:pointer;font-family:inherit;flex:none}
   .mini:hover{background:var(--hover)}
   .mini:disabled{opacity:.45;cursor:default}
+  .mini.on{background:var(--accent-bg);border-color:rgba(59,167,255,.5);color:var(--accent)}
+  .mini.muted{opacity:.6;cursor:default;font-size:10.5px}
   .mini.on{background:var(--accent-bg);border-color:rgba(59,167,255,.5);color:var(--accent)}
 
   .actions{display:flex;gap:8px;margin-top:10px}
@@ -674,18 +680,23 @@
     document.querySelectorAll("table.verify-list-list-table tbody tr").forEach(function (tr) {
       var tds = tr.querySelectorAll("td");
       if (tds.length < 3) return;
-      var btn = tr.querySelector(".verify-urge-btn");
+      var urgeBtn = tr.querySelector(".verify-urge-btn");
+      var anyId = tr.querySelector("[data-id]");
+      var id = urgeBtn ? urgeBtn.getAttribute("data-id") : anyId ? anyId.getAttribute("data-id") : "";
       var nickA = tds[0].querySelector("a");
       var statusEl = tds[3] ? tds[3].querySelector("p") : null;
       var status = statusEl ? statusEl.textContent.trim() : (tds[3] ? tds[3].textContent.trim().split(/\s+/)[0] : "—");
+      var createdEl = tds[2] ? tds[2].querySelector("[data-original-title]") : null;
+      var createdM = createdEl ? /创建时间:\s*([\d\-: ]+)/.exec(createdEl.getAttribute("data-original-title") || "") : null;
       items.push({
-        id: btn ? btn.getAttribute("data-id") || "" : "",
+        id: id || "",
         nick: nickA ? nickA.textContent.trim() : "",
         action: (tds[1].textContent || "").replace(/\s+/g, " ").trim(),
         status: status,
         kind: M.statusKind(status),
         time: tds[2] ? tds[2].textContent.trim() : "",
-        urgent: !!btn,
+        created: createdM ? createdM[1].trim() : "",
+        urgent: !!urgeBtn,
         snippet: tds[3] ? tds[3].textContent.replace(/\s+/g, " ").trim() : ""
       });
     });
@@ -820,9 +831,8 @@
   }
 
   function urgeTargets() {
-    return state.review.items.filter(function (it) {
-      return it.id && (it.kind === "waiting" || it.kind === "unknown");
-    }).map(function (it) { return it.id; });
+    return state.review.items.filter(function (it) { return it.id && it.urgent; })
+      .map(function (it) { return it.id; });
   }
 
   /* ---------- 渲染 ---------- */
@@ -921,9 +931,10 @@
       var thumb = m.cover
         ? '<div class="thumb"><img src="' + esc(m.cover) + '" alt="" loading="lazy" referrerpolicy="no-referrer"></div>'
         : '<div class="thumb">' + esc((m.name || "?").slice(0, 1)) + "</div>";
-      var right = h.hotIndex !== undefined && h.hotIndex !== null
+      var right = (h.hotIndex !== undefined && h.hotIndex !== null
         ? '<div class="row-num">' + M.fmtNum(h.hotIndex) + '</div><div class="row-cap">昨日指数</div>'
-        : '<div class="row-num" style="color:var(--txt4)">—</div><div class="row-cap">昨日指数</div>';
+        : '<div class="row-num" style="color:var(--txt4)">—</div><div class="row-cap">昨日指数</div>') +
+        '<div class="row-cap2">浏览 ' + (h.views ? M.fmtNum(h.views) : "—") + "</div>";
       return '<div class="row" title="' + esc(tip) + '">' + thumb +
         '<div class="row-main"><div class="row-name"><a href="' + esc(m.url) + '" target="_blank" rel="noopener">' +
         esc(m.name) + "</a></div>" +
@@ -969,11 +980,13 @@
     html += shown.map(function (r) {
       var replies = r.replies ? '<span class="cmt-reply">' + r.replies + " 回复</span>" : "";
       var timeText = r.ts ? M.ago(r.ts) : (r.time || "");
-      return '<div class="cmt"><div class="cmt-top">' +
+      var href = M.BASE + "/class/" + r.modId + ".html#mcam-comment" + (r.id ? "-" + r.id : "");
+      return '<a class="cmt" href="' + esc(href) + '" target="_blank" rel="noopener" title="打开该模组页并定位这条评论">' +
+        '<div class="cmt-top">' +
         '<span class="cmt-mod">' + esc(r.modName) + "</span>" +
         '<span class="cmt-user">' + esc(r.user.name) + "</span>" +
         '<span class="cmt-time" title="' + esc(r.time || "") + '">' + esc(timeText) + "</span>" + replies +
-        '</div><div class="cmt-text">' + esc(r.text) + "</div></div>";
+        '</div><div class="cmt-text">' + esc(r.text) + "</div></a>";
     }).join("");
 
     var loaded = list.length;
@@ -1004,7 +1017,7 @@
     });
 
     var html = '<div class="kpis">' +
-      kpi("待审核", String(counts.waiting), "可催审的项目") +
+      kpi("待审核", String(counts.waiting), "审核中的提交") +
       kpi("已通过", String(counts.passed), "最近 100 条内") +
       kpi("已退回", String(counts.rejected), "需要修改") +
       kpi("其他", String(counts.other), "撤回 / 未知状态") +
@@ -1048,20 +1061,26 @@
 
     html += r.items.map(function (it) {
       var cool = it.id ? coolingReason(it.id) : "";
-      var actionable = it.kind === "waiting" || it.kind === "unknown";
-      var can = !!it.id && actionable && !state.urging && !cool;
+      var actionable = !!it.id && it.urgent;
+      var can = actionable && !state.urging && !cool;
       var label = cool ? "冷却中" : "催审";
       var statusLine = it.status + (it.time ? " · " + it.time : "") + (it.nick ? " · " + it.nick : "");
+      var action = "";
+      if (actionable) {
+        action = '<button class="mini" data-act="urge" data-id="' + esc(it.id) + '"' + (can ? "" : " disabled") + ">" + label + "</button>";
+      } else if (it.kind === "waiting") {
+        action = '<span class="mini muted" title="站点没有给出催审按钮：可能未满 24 小时、已催过，或当日催审额度已用完">站内不可催</span>';
+      }
       return '<div class="rv"><span class="rv-dot ' + esc(it.kind) + '"></span>' +
         '<div class="rv-main"><div class="rv-desc">' + esc(it.action || it.snippet || "（无描述）") + "</div>" +
-        '<div class="rv-sub">' + esc(statusLine) + "</div></div>" +
-        (it.id && actionable
-          ? '<button class="mini" data-act="urge" data-id="' + esc(it.id) + '"' + (can ? "" : " disabled") + ">" + label + "</button>"
-          : "") +
-        "</div>";
+        '<div class="rv-sub">' + esc(statusLine) + "</div></div>" + action + "</div>";
     }).join("");
 
-    html += '<div class="note">审核状态与条目来自站点审核列表（最近 100 条，只显示我提交的）。催审规则由站点决定：提交满 24 小时后可催，之后每小时一次。</div>';
+    if (!urgeTargets().length && counts.waiting) {
+      html += '<div class="note">站点的催审按钮当前全部不可用（未满 24 小时、已催过或当日额度用尽），面板不会绕过站点限制。</div>';
+    }
+
+    html += '<div class="note">审核状态与条目来自站点审核列表（最近 100 条，只显示我提交的）。催审只在站点给出催审按钮时可用：提交满 24 小时后可催，之后每小时一次。</div>';
     return html;
   }
 
@@ -1229,6 +1248,37 @@
   }
 
   /* ---------- 启动 ---------- */
+  /* 评论行点击后会打开 /class/<id>.html#mcam-comment-<评论 id>，这里负责滚动并高亮那条评论 */
+  function followCommentHash() {
+    var m = /^#mcam-comment(?:-(\d+))?$/.exec(location.hash || "");
+    if (!m) return;
+    var cid = m[1] || "";
+    var tries = 0;
+    var timer = setInterval(function () {
+      var block = document.querySelector(".common-comment-block");
+      if (block && /短评加载中/.test(block.textContent)) {
+        block.scrollIntoView({ block: "start", behavior: "smooth" });
+      }
+      var row = null;
+      if (cid) {
+        var idInput = document.querySelector('.comment-row .comment-id[value="' + cid + '"]');
+        if (idInput) row = idInput.closest(".comment-row");
+      }
+      if (row) {
+        clearInterval(timer);
+        row.scrollIntoView({ block: "center", behavior: "smooth" });
+        row.style.boxShadow = "0 0 0 2px #3ba7ff";
+        row.style.borderRadius = "8px";
+        setTimeout(function () { row.style.boxShadow = ""; row.style.borderRadius = ""; }, 2600);
+      } else if (!cid && block) {
+        clearInterval(timer);
+        block.scrollIntoView({ block: "start", behavior: "smooth" });
+      } else if (cid && ++tries > 40) {
+        clearInterval(timer);
+      }
+    }, 250);
+  }
+
   async function init() {
     var got = await storeGet([AUTHOR_KEY, HOT_KEY, URGE_KEY]);
     hotCache = got[HOT_KEY] && typeof got[HOT_KEY] === "object" ? got[HOT_KEY] : {};
@@ -1257,4 +1307,6 @@
 
   render();
   init();
+  followCommentHash();
+  window.addEventListener("hashchange", followCommentHash);
 })();

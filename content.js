@@ -1,5 +1,5 @@
-/* 内容脚本：作者后台注入浮动胶囊 + 分析面板（Shadow DOM）。
-   只读：不点站点按钮、不改项目，网络全部经 background 代理。 */
+/* 内容脚本：CurseForge 作者后台注入浮动胶囊 + 分析面板（Shadow DOM）。
+   数据全部来自作者后台自身的 _api 接口（站点登录态），不做本地快照。 */
 (function () {
   "use strict";
 
@@ -10,21 +10,34 @@
   var S = window.CFDStats;
   var HOST_ID = "cfdash-host";
   var POS_KEY = "cfdash:pills";
+  var THEME_KEY = "cfdash:theme";
+
+  var API = {
+    projects: "/_api/projects?filter=" + encodeURIComponent('{"amOwner":true,"status":4}') +
+      "&range=" + encodeURIComponent("[0,999]") +
+      "&sort=" + encodeURIComponent('["totalDownloads","DESC"]'),
+    query: function (id) { return "/_api/statistics-new/queries/" + id; },
+    versions: function (id) { return "/_api/project-files/" + id + "/get-game-versions"; }
+  };
 
   var state = {
-    data: null,
-    mode: "loading", // loading | setup | main | error
+    mode: "loading", // loading | main | error
+    error: "",
+    rows: [],
+    agg: null,
+    versionMap: {},
+    verState: "idle", // idle | loading | done
+    verDone: 0,
+    verTotal: 0,
     tab: "overview",
     sortKey: "total",
     sortDir: -1,
-    error: "",
     busy: false,
     collapsed: true,
-    setupValue: "",
-    storage: null
+    theme: "dark",
+    at: 0
   };
 
-  var pollTimer = null;
   var host = document.createElement("div");
   host.id = HOST_ID;
   var shadow = host.attachShadow({ mode: "open" });
@@ -33,7 +46,7 @@
   /* ---------- 样式 ---------- */
   var CSS = `
   :host{all:initial}
-  *{box-sizing:border-box}
+  *{box-sizing:border-box;margin:0;padding:0}
   .wrap{position:fixed;right:18px;bottom:18px;z-index:2147483000;
     font:13px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;
     color:var(--txt);-webkit-font-smoothing:antialiased;
@@ -79,7 +92,7 @@
   .pill-d.up{color:var(--pos)}
   .pill-d.down{color:var(--neg)}
 
-  .panel{position:absolute;right:0;bottom:calc(100% + 8px);width:440px;max-height:min(80vh,680px);
+  .panel{position:absolute;right:0;bottom:calc(100% + 8px);width:450px;max-height:min(82vh,700px);
     display:flex;flex-direction:column;border-radius:16px;overflow:hidden;
     background:linear-gradient(180deg,var(--panel-top),var(--panel-bot));
     border:1px solid var(--line);box-shadow:var(--shadow);
@@ -91,7 +104,7 @@
 
   .head{display:flex;align-items:flex-start;gap:10px;padding:14px 14px 10px}
   .head h1{margin:0;font-size:14px;font-weight:700;letter-spacing:.2px;color:var(--txt)}
-  .head .sub{margin-top:2px;font-size:11px;color:var(--txt4);max-width:250px;overflow:hidden;
+  .head .sub{margin-top:2px;font-size:11px;color:var(--txt4);max-width:260px;overflow:hidden;
     text-overflow:ellipsis;white-space:nowrap}
   .spacer{flex:1}
   .icon-btn{width:26px;height:26px;border-radius:8px;border:1px solid var(--line);
@@ -108,7 +121,7 @@
 
   .tabs{display:flex;gap:4px;padding:0 10px;border-bottom:1px solid var(--line-soft)}
   .tab{flex:1;padding:9px 0;background:none;border:0;border-bottom:2px solid transparent;
-    color:var(--txt4);font-size:12px;font-weight:600;cursor:pointer;transition:.15s}
+    color:var(--txt4);font-size:12px;font-weight:600;cursor:pointer;transition:.15s;font-family:inherit}
   .tab:hover{color:var(--txt2)}
   .tab.on{color:var(--txt);border-bottom-color:#f16436}
 
@@ -130,29 +143,30 @@
 
   .row{display:flex;align-items:center;gap:10px;padding:9px 8px;border-radius:10px;cursor:default}
   .row:hover{background:var(--hover)}
-  .thumb{width:28px;height:28px;border-radius:8px;flex:0 0 auto;object-fit:cover;
+  .thumb{width:28px;height:28px;border-radius:8px;flex:0 0 auto;overflow:hidden;
     background:linear-gradient(135deg,var(--thumb1),var(--thumb2));display:grid;place-items:center;
-    font-size:11px;font-weight:700;color:var(--txt3);overflow:hidden}
+    font-size:11px;font-weight:700;color:var(--txt3)}
   .thumb img{width:100%;height:100%;object-fit:cover;display:block}
   .row-main{min-width:0;flex:1}
   .row-name{font-size:12.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--txt)}
+  .row-name a{color:inherit;text-decoration:none}
+  .row-name a:hover{text-decoration:underline}
   .row-sub{font-size:10.5px;color:var(--txt3);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .row-num{text-align:right;flex:0 0 auto;min-width:66px}
   .row-total{font-size:12.5px;font-weight:650;font-variant-numeric:tabular-nums;color:var(--txt)}
-  .row-delta{font-size:10.5px;font-variant-numeric:tabular-nums;margin-top:1px}
   .row-deltas{display:flex;gap:10px;margin-top:3px;font-size:10.5px;font-variant-numeric:tabular-nums;white-space:nowrap}
   .dl{display:inline-flex;align-items:baseline;gap:3px}
   .dl i{font-style:normal;font-size:9.5px;color:var(--txt4)}
   .dl.up{color:var(--pos)}.dl.down{color:var(--neg)}.dl.flat{color:var(--txt4)}
 
-  .sorts{display:flex;gap:6px;margin-bottom:8px}
+  .sorts{display:flex;gap:6px;margin-bottom:8px;flex-wrap:wrap}
   .chip{padding:4px 9px;border-radius:999px;border:1px solid var(--line);
-    background:var(--card);color:var(--txt3);font-size:11px;cursor:pointer}
+    background:var(--card);color:var(--txt3);font-size:11px;cursor:pointer;font-family:inherit}
   .chip.on{background:rgba(241,100,54,.16);border-color:rgba(241,100,54,.45);color:#c2410c}
   .wrap[data-theme="dark"] .chip.on{color:#ffb08b}
 
   .sec-title{font-size:11px;letter-spacing:.6px;text-transform:uppercase;color:var(--txt4);
-    margin:14px 2px 8px;display:flex;justify-content:space-between;align-items:center}
+    margin:14px 2px 8px;display:flex;justify-content:space-between;align-items:center;gap:8px}
   .sec-title:first-child{margin-top:2px}
 
   .pri{padding:9px 10px;border-radius:11px;background:var(--card);
@@ -169,7 +183,7 @@
   .bar i{display:block;height:100%;border-radius:4px;background:linear-gradient(90deg,#f16436,#ff9a4d)}
   .pri-reason{font-size:10.5px;color:var(--txt3);line-height:1.4}
 
-  .ver{display:grid;grid-template-columns:58px 1fr 74px;gap:8px;align-items:center;padding:6px 2px}
+  .ver{display:grid;grid-template-columns:58px 1fr 92px;gap:8px;align-items:center;padding:6px 2px}
   .ver-name{font-size:11.5px;font-weight:600;font-variant-numeric:tabular-nums;color:var(--txt2)}
   .ver-bar{height:7px;border-radius:6px;background:var(--track);overflow:hidden}
   .ver-bar i{display:block;height:100%;border-radius:6px;background:linear-gradient(90deg,#4b7bff,#8b5cf6)}
@@ -186,29 +200,13 @@
     border:1px solid var(--alert-b);color:var(--alert-fg);font-size:11px;line-height:1.5}
   .empty{padding:26px 10px;text-align:center;color:var(--txt3);font-size:12px;line-height:1.7}
   .btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:9px 16px;
-    border-radius:10px;border:0;cursor:pointer;font-size:12.5px;font-weight:600;color:#fff;
+    border-radius:10px;border:0;cursor:pointer;font-size:12.5px;font-weight:600;color:#fff;font-family:inherit;
     background:linear-gradient(135deg,#f16436,#ff9147);box-shadow:0 6px 18px rgba(241,100,54,.28)}
   .btn:hover{filter:brightness(1.06)}
   .btn:disabled{opacity:.55;cursor:default;box-shadow:none}
   .btn.ghost{background:var(--card);border:1px solid var(--line);box-shadow:none;color:var(--txt2)}
-  input{width:100%;padding:10px 12px;border-radius:10px;border:1px solid var(--line);
-    background:var(--card);color:var(--txt);font-size:12.5px;outline:none;font-family:inherit}
-  input::placeholder{color:var(--txt4)}
-  input:focus{border-color:rgba(241,100,54,.6);box-shadow:0 0 0 3px rgba(241,100,54,.12)}
-  .setup{padding:6px 2px}
-  .setup p{font-size:12px;color:var(--txt3);line-height:1.65;margin:0 0 12px}
-  .setup .hint{font-size:10.5px;color:var(--txt4);margin-top:9px;line-height:1.6}
-  .err{margin-top:9px;font-size:11px;color:var(--neg)}
-  .store{margin-top:12px;padding:10px 11px;border-radius:10px;background:var(--card);border:1px solid var(--card-b)}
-  .store-t{font-size:11px;font-weight:600;color:var(--txt2);margin-bottom:6px}
-  .store-l{font-size:10.5px;color:var(--txt3);line-height:1.7;word-break:break-all}
-  .store-l code{font-family:ui-monospace,Consolas,monospace;font-size:10px;color:var(--txt2);
-    background:var(--track);padding:1px 4px;border-radius:4px}
-  .store .btn{margin-top:8px;padding:5px 10px;font-size:11px}
   .foot{padding:9px 14px 11px;border-top:1px solid var(--line-soft);
     font-size:10px;color:var(--txt3);display:flex;justify-content:space-between;gap:8px}
-  .foot a{color:var(--txt3);text-decoration:none}
-  .foot a:hover{color:var(--txt2)}
   `;
 
   var styleEl = document.createElement("style");
@@ -217,10 +215,8 @@
   var wrap = document.createElement("div");
   wrap.className = "wrap";
 
-  var savedTheme = "dark";
-  try { savedTheme = localStorage.getItem("cfdash:theme") || "dark"; } catch (e) {}
-  state.theme = savedTheme;
-  wrap.dataset.theme = savedTheme;
+  try { state.theme = localStorage.getItem(THEME_KEY) || "dark"; } catch (e) {}
+  wrap.dataset.theme = state.theme;
 
   var ICON_SUN = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M19.1 4.9l-1.4 1.4M6.3 17.7l-1.4 1.4"/></svg>';
   var ICON_MOON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>';
@@ -246,39 +242,54 @@
 
   function cls(n) { return n > 0 ? "up" : n < 0 ? "down" : "flat"; }
 
-  function ago(ts) {
-    if (!ts) return "";
-    var d = Math.max(1, Math.round((Date.now() - ts) / 60000));
-    if (d < 60) return d + " 分钟前";
-    var h = Math.round(d / 60);
-    if (h < 24) return h + " 小时前";
-    return Math.round(h / 24) + " 天前";
-  }
+  function ago(ts) { return S.ago(ts, Date.now()); }
 
-  function send(msg) {
-    return new Promise(function (resolve) {
-      try {
-        chrome.runtime.sendMessage(msg, function (res) {
-          if (chrome.runtime.lastError) return resolve({ ok: false, error: chrome.runtime.lastError.message });
-          resolve(res || { ok: false, error: "无响应" });
-        });
-      } catch (e) {
-        resolve({ ok: false, error: "扩展已重载，刷新页面后重试" });
+  async function api(url, body) {
+    var ctl = new AbortController();
+    var timer = setTimeout(function () { ctl.abort(); }, 20000);
+    try {
+      var res = await fetch(url, {
+        method: body === undefined ? "GET" : "POST",
+        credentials: "include",
+        signal: ctl.signal,
+        headers: body === undefined
+          ? { Accept: "application/json" }
+          : { Accept: "application/json", "Content-Type": "application/json" },
+        body: body === undefined ? undefined : JSON.stringify(body)
+      });
+      var text = await res.text();
+      if (res.status === 401 || res.status === 403) throw new Error("未登录或登录已过期，请先登录 CurseForge 作者后台");
+      if (!res.ok) {
+        if (/^\s*</.test(text)) throw new Error("需要登录 CurseForge 作者后台（接口返回了页面）");
+        throw new Error("接口 HTTP " + res.status);
       }
-    });
+      if (/^\s*</.test(text)) throw new Error("接口返回了页面而不是数据，通常是未登录或站点改版");
+      try {
+        return JSON.parse(text);
+      } catch (e) {
+        throw new Error("接口返回非 JSON（站点可能改版）");
+      }
+    } catch (e) {
+      if (e && e.name === "AbortError") throw new Error("请求超时");
+      throw e;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
-  /* ---------- 拖拽 + 点击（位置存 localStorage，纯 UI 状态） ---------- */
+  function qData(json) {
+    return (json && json.queryResult && json.queryResult.data) || [];
+  }
+
+  /* ---------- 拖拽 / 展开 ---------- */
   function togglePanel() {
     state.collapsed = !state.collapsed;
-    panel.classList.toggle("hide", state.collapsed);
-    if (!state.collapsed) { positionPanel(); render(); }
+    render();
   }
 
-  /* 胶囊靠近视口顶部时，面板改为向下展开，避免点开却看不见 */
   function positionPanel() {
     var r = wrap.getBoundingClientRect();
-    var need = Math.min(window.innerHeight * 0.8, 680);
+    var need = Math.min(window.innerHeight * 0.82, 700);
     var roomAbove = r.top - 12;
     var roomBelow = window.innerHeight - r.bottom - 12;
     panel.classList.toggle("below", roomAbove < need && roomBelow > roomAbove);
@@ -341,133 +352,119 @@
   })();
 
   /* ---------- 数据 ---------- */
-  function load(initial) {
-    send({ type: "cfd:storage" }).then(function (r) {
-      if (r && r.ok && r.id) {
-        state.storage = r;
-        if (state.mode === "setup") render();
-      }
-    });
-    send({ type: "cfd:get" }).then(function (res) {
-      if (!res.ok) { state.mode = "error"; state.error = res.error || "读取失败"; render(); return; }
-      state.data = res.state;
-      if (!res.state.author) state.mode = "setup";
-      else state.mode = "main";
-      if (!res.state.author) {
-        // 未配置时自动展开一次，避免只看到胶囊不知道要点
-        try {
-          if (!sessionStorage.getItem("cfdash:autoopened")) {
-            sessionStorage.setItem("cfdash:autoopened", "1");
-            state.collapsed = false;
-          }
-        } catch (e) {}
-      }
-      render();
-      if (res.state.progress && res.state.progress.running) startPolling();
-      else if (initial && res.state.author) maybeRefresh();
-    });
-  }
-
-  function maybeRefresh() {
-    var st = state.data;
-    if (!st || !st.author) return;
-    if (Date.now() - (st.lastRefresh || 0) > 6 * 3600 * 1000) doRefresh();
-  }
-
-  function doRefresh() {
+  async function load() {
     if (state.busy) return;
     state.busy = true;
-    render();
-    send({ type: "cfd:refresh" }).then(function (res) {
-      if (!res.ok) { state.error = res.error || "刷新失败"; state.busy = false; render(); return; }
-      startPolling();
-    });
-  }
-
-  function startPolling() {
-    if (pollTimer) return;
-    pollTimer = setInterval(function () {
-      send({ type: "cfd:get" }).then(function (res) {
-        if (!res.ok) return;
-        state.data = res.state;
-        var p = res.state.progress || {};
-        if (!p.running) {
-          clearInterval(pollTimer); pollTimer = null; state.busy = false;
-          if (res.state.error) state.error = res.state.error;
-        }
-        render();
-      });
-    }, 1500);
-  }
-
-  function submitSetup() {
-    var input = shadow.getElementById("cfd-input");
-    var v = input ? input.value.trim() : "";
-    if (!v) {
-      if (state.data && state.data.author) v = state.data.author.id;
-      else { state.error = "请填写用户名或作者 ID"; render(); return; }
-    }
+    state.mode = "loading";
     state.error = "";
-    state.busy = true;
     render();
-    send({ type: "cfd:setup", author: v }).then(function (res) {
-      if (!res.ok) { state.busy = false; state.error = res.error || "设置失败"; render(); return; }
+
+    try {
+      var projects = await api(API.projects);
+      if (!Array.isArray(projects)) throw new Error("项目列表返回格式异常");
+      var ids = projects.map(function (p) { return p.id; }).join(",");
+
+      var results = await Promise.all([
+        api(API.query(9), { project_ids: ids }),
+        api(API.query(8), { project_ids: ids, days_back: "7", days_back_double: "14" }),
+        api(API.query(8), { project_ids: ids, days_back: "30", days_back_double: "60" }),
+        api(API.query(4), { project_ids: ids, days_back: "1" }),
+        api(API.query(4), { project_ids: ids, days_back: "7" }),
+        api(API.query(4), { project_ids: ids, days_back: "30" })
+      ]);
+
+      var per = {
+        1: S.perProjectMap(qData(results[3])),
+        7: S.perProjectMap(qData(results[4])),
+        30: S.perProjectMap(qData(results[5]))
+      };
+
+      state.rows = S.buildRows(projects, per, Date.now());
+      state.rows.forEach(function (r) { r.versions = state.versionMap[r.id] || []; });
+      state.agg = {
+        total: state.rows.reduce(function (s, r) { return s + r.total; }, 0),
+        d1: S.periodPair(qData(results[0])),
+        d7: S.periodPair(qData(results[1])),
+        d30: S.periodPair(qData(results[2])),
+        at: Date.now()
+      };
       state.mode = "main";
-      startPolling();
+      state.busy = false;
       render();
-    });
+      loadVersions();
+    } catch (e) {
+      state.busy = false;
+      state.mode = "error";
+      state.error = (e && e.message) || "读取作者后台数据失败";
+      render();
+    }
+  }
+
+  async function loadVersions() {
+    if (state.verState === "loading") return;
+    var todo = state.rows.filter(function (r) { return !r.empty && !state.versionMap[r.id]; });
+    if (!todo.length) {
+      state.verState = "done";
+      render();
+      return;
+    }
+    state.verState = "loading";
+    state.verDone = 0;
+    state.verTotal = todo.length;
+    render();
+
+    var i = 0;
+    async function worker() {
+      while (i < todo.length) {
+        var r = todo[i++];
+        try {
+          var json = await api(API.versions(r.id));
+          state.versionMap[r.id] = S.parseVersionTree(json);
+        } catch (e) {
+          state.versionMap[r.id] = [];
+        }
+        r.versions = state.versionMap[r.id];
+        state.verDone++;
+        render();
+      }
+    }
+    await Promise.all([worker(), worker(), worker()]);
+    state.verState = "done";
+    render();
   }
 
   /* ---------- 渲染 ---------- */
-  /* innerHTML 仅用于本文件的静态模板；所有来自 cfwidget 的字符串先经 esc() 转义。 */
   function renderPill() {
-    var d = state.data;
-    var p = (d && d.progress) || {};
-    var noAuthor = !d || !d.author;
-    var total = 0, delta = null;
-    if (d && d.author) {
-      var c = S.compute(d, Date.now());
-      total = c.totals.today || 0;
-      delta = c.totals.d1;
+    var main = "作者工具", sub = "点开查看数据", tone = "";
+    if (state.mode === "error") { main = "读取失败"; sub = "点开查看原因"; }
+    else if (state.mode === "loading") { main = "同步中"; sub = "读取作者后台"; }
+    else if (state.agg) {
+      main = S.formatNumber(state.agg.total);
+      var d1 = state.agg.d1 && state.agg.d1.cur;
+      if (d1 === null || d1 === undefined) sub = "昨日暂无数据";
+      else { sub = S.formatSigned(d1) + " 昨日"; tone = cls(d1); }
     }
-
-    var main, sub, tone = "";
-    if (state.mode === "error") { main = "面板错误"; sub = "点开查看原因"; }
-    else if (noAuthor) { main = "未设置"; sub = "点开填写作者名"; }
-    else if (p.running) { main = "同步中"; sub = (p.done || 0) + " / " + (p.total || "?"); }
-    else if (!total) { main = "无数据"; sub = "点开检查"; }
-    else {
-      main = S.formatNumber(total);
-      if (delta === null) sub = "待次日快照";
-      else { sub = S.formatSigned(delta) + " 昨日"; tone = cls(delta); }
-    }
-
     pill.innerHTML =
       '<div class="logo">M</div>' +
       '<div class="pill-text"><span class="pill-k">' + esc(main) + "</span>" +
       '<span class="pill-d ' + tone + '">' + esc(sub) + "</span></div>";
-    pill.title = noAuthor ? "未设置 CurseForge 作者名，点开填写" : "打开作者工具面板";
   }
 
   function renderHead() {
-    var d = state.data || {};
-    var author = d.author;
-    var p = d.progress || {};
-    var pct = p.total ? Math.round((p.done / p.total) * 100) : 0;
+    var pct = state.verTotal ? Math.round((state.verDone / state.verTotal) * 100) : 0;
     return (
       '<div class="head">' +
       '<div><h1>MC作者工具</h1><div class="sub">' +
-      (author ? "CurseForge · " + esc(author.name) + " · " + (d.lastRefresh ? ago(d.lastRefresh) + "更新" : "等待首次同步") : "CurseForge 作者后台") +
-      "</div></div><div class=\"spacer\"></div>" +
       (state.mode === "main"
-        ? '<button class="icon-btn" id="cfd-refresh" title="立即刷新"' + (state.busy || p.running ? " disabled" : "") + ">⟳</button>" +
-          '<button class="icon-btn" id="cfd-settings" title="更换作者">⚙</button>'
-        : "") +
+        ? "CurseForge · " + (state.agg.at ? ago(state.agg.at) + "更新" : "等待同步")
+        : "CurseForge 作者后台") +
+      "</div></div><div class=\"spacer\"></div>" +
+      '<button class="icon-btn" id="cfd-refresh" title="立即刷新"' + (state.busy ? " disabled" : "") + ">⟳</button>" +
       '<button class="icon-btn" id="cfd-theme" title="日间 / 夜间">' + (state.theme === "light" ? ICON_MOON : ICON_SUN) + "</button>" +
       '<button class="icon-btn" id="cfd-close" title="收起">✕</button>' +
       "</div>" +
-      '<div class="progress' + (p.running ? "" : " idle") + '"><i style="width:' + (p.running ? Math.max(4, pct) : 0) + '%"></i></div>' +
-      (p.running ? '<div class="progress-label" style="font-size:10px;color:#8b93a5;padding:4px 14px 0">更新中 ' + p.done + "/" + p.total + "</div>" : "")
+      '<div class="progress' + (state.verState === "loading" ? "" : " idle") + '"><i style="width:' +
+      (state.verState === "loading" ? Math.max(4, pct) : 0) + '%"></i></div>'
     );
   }
 
@@ -480,31 +477,32 @@
   }
 
   function renderOverview(c) {
-    var t = c.totals;
-    var d1 = t.d1, d7 = t.d7, d30 = t.d30;
-    var html =
-      '<div class="kpis">' +
-      kpi("总下载", S.formatNumber(t.today), c.projectCount + " 个项目 · " + c.withFiles + " 个有文件") +
-      kpi("昨日增长", S.formatSigned(d1), d1 === null ? "需要至少 2 天数据" : S.formatPct(t.d1pct), d1 === null ? "flat" : cls(d1)) +
-      kpi("近 7 日", S.formatSigned(d7), d7 === null ? "需要至少 8 天数据" : S.formatPct(t.d7pct), d7 === null ? "flat" : cls(d7)) +
-      kpi("近 30 日", S.formatSigned(d30), d30 === null ? "需要至少 31 天数据" : "已积累 " + t.daysCovered + " 天", d30 === null ? "flat" : cls(d30)) +
+    var a = state.agg;
+    var d1 = a.d1, d7 = a.d7, d30 = a.d30;
+    var newest = 0;
+    state.rows.forEach(function (r) {
+      var t = r.lastRelease ? Date.parse(r.lastRelease) : 0;
+      if (t > newest) newest = t;
+    });
+
+    return '<div class="kpis">' +
+      kpi("总下载", S.formatNumber(a.total), c.projectCount + " 个项目 · " + c.withFiles + " 个有文件") +
+      kpi("昨日", S.formatSigned(d1.cur), d1.pct === null ? "站点暂无对比数据" : S.formatPct(d1.pct) + " 较上周同日", d1.cur === null ? "flat" : cls(d1.cur)) +
+      kpi("近 7 日", S.formatSigned(d7.cur), d7.pct === null ? "站点暂无对比数据" : S.formatPct(d7.pct) + " 较前 7 日", d7.cur === null ? "flat" : cls(d7.cur)) +
+      kpi("近 30 日", S.formatSigned(d30.cur), d30.pct === null ? "站点暂无对比数据" : S.formatPct(d30.pct) + " 较前 30 日", d30.cur === null ? "flat" : cls(d30.cur)) +
       "</div>" +
-      '<div class="meta"><span>昨日有增长 <b>' + c.growing + "</b></span><span>已积累 <b>" + t.daysCovered + "</b> 天</span>" +
-      '<span>最新版本 <b>' + esc(c.latestVersion || "—") + "</b></span></div>" +
-      '<div class="sec-title"><span>增长最快</span><span>昨日</span></div>' +
+      '<div class="meta"><span>昨日有增长 <b>' + c.growing + "</b></span>" +
+      "<span>最近发布 <b>" + (newest ? ago(newest) : "—") + "</b></span>" +
+      "<span>数据来源 <b>作者后台</b></span></div>" +
+      '<div class="sec-title"><span>昨日增长最快</span><span>昨日</span></div>' +
       renderTopGrowth(c);
-    return html;
   }
 
   function renderTopGrowth(c) {
-    var rows = c.rows.filter(function (r) { return r.delta1 === null ? false : r.delta1 > 0; })
-      .sort(function (a, b) { return (b.delta1 || 0) - (a.delta1 || 0); }).slice(0, 5);
-    if (!rows.length) {
-      return '<div class="empty">' + (c.totals.daysCovered < 2 ? "昨日增长需要 2 天快照，明天开一次页面即可出现。" : "昨日没有项目增长。") + "</div>";
-    }
-    return rows.map(function (r) {
-      return rowHtml(r, "delta1");
-    }).join("");
+    var rows = c.rows.filter(function (r) { return (r.d1 || 0) > 0; })
+      .sort(function (a, b) { return (b.d1 || 0) - (a.d1 || 0); }).slice(0, 5);
+    if (!rows.length) return '<div class="empty">昨日没有项目增长。</div>';
+    return rows.map(function (r) { return rowHtml(r, "delta1"); }).join("");
   }
 
   function rowHtml(r, mode) {
@@ -513,24 +511,25 @@
       ? '<div class="thumb"><img src="' + esc(r.thumb) + '" alt="" loading="lazy" referrerpolicy="no-referrer"></div>'
       : '<div class="thumb">' + esc(initial) + "</div>";
     var sub;
-    if (mode === "delta1") sub = r.lastUpload ? "最近更新 " + r.lastUpload.slice(5, 10) : "尚无文件";
-    else sub = (r.fileCount || 0) + " 个文件" + (r.lastUpload ? " · " + r.lastUpload.slice(0, 10) : "") + (r.staleDays !== null && r.staleDays > 60 ? " · " + r.staleDays + " 天未更新" : "");
+    if (r.empty) sub = "尚未发布文件";
+    else if (r.lastRelease) sub = "最近发布 " + r.lastRelease.slice(0, 10) + " · " + (r.staleDays === 0 ? "今天" : r.staleDays + " 天前");
+    else sub = "最近更新 " + (r.lastUpdated ? r.lastUpdated.slice(0, 10) : "—");
 
     function delta(tag, v, pct) {
       var c = v === null ? "flat" : cls(v);
       var txt = v === null ? "—" : S.formatSigned(v);
-      var tip = v === null ? tag + "增长需要更多天快照" : tag + "增长 " + S.formatSigned(v) + (pct !== null && pct !== undefined ? "（" + S.formatPct(pct) + "）" : "");
+      var tip = v === null ? tag + "数据缺失" : tag + "下载 " + S.formatSigned(v) + (pct !== null && pct !== undefined ? "（" + S.formatPct(pct) + "）" : "");
       return '<span class="dl ' + c + '" title="' + esc(tip) + '"><i>' + tag + "</i>" + esc(txt) + "</span>";
     }
 
     var deltas = '<div class="row-deltas">' +
-      delta("昨日", r.delta1, r.pct1) +
-      delta("7日", r.delta7, r.pct7) +
-      delta("30日", r.delta30, r.pct30) +
+      delta("昨日", r.d1, r.pct1) +
+      delta("7日", r.d7, r.pct7) +
+      delta("30日", r.d30, r.pct30) +
       "</div>";
 
     var name = r.url
-      ? '<a href="' + esc(r.url) + '" target="_blank" rel="noopener" style="color:inherit;text-decoration:none">' + esc(r.name) + "</a>"
+      ? '<a href="' + esc(r.url) + '" target="_blank" rel="noopener">' + esc(r.name) + "</a>"
       : esc(r.name);
     return '<div class="row">' + thumb +
       '<div class="row-main"><div class="row-name">' + name + '</div><div class="row-sub">' + esc(sub) + "</div>" + deltas + "</div>" +
@@ -544,20 +543,19 @@
     }).join("");
 
     var rows = c.rows.slice().sort(function (a, b) {
-      var k = state.sortKey;
-      var va, vb;
+      var k = state.sortKey, va, vb;
       if (k === "stale") { va = a.staleDays === null ? -1 : a.staleDays; vb = b.staleDays === null ? -1 : b.staleDays; }
-      else if (k === "d1") { va = a.delta1 === null ? -1e9 : a.delta1; vb = b.delta1 === null ? -1e9 : b.delta1; }
-      else if (k === "d7") { va = a.delta7 === null ? -1e9 : a.delta7; vb = b.delta7 === null ? -1e9 : b.delta7; }
-      else if (k === "d30") { va = a.delta30 === null ? -1e9 : a.delta30; vb = b.delta30 === null ? -1e9 : b.delta30; }
+      else if (k === "d1") { va = a.d1 === null ? -1e9 : a.d1; vb = b.d1 === null ? -1e9 : b.d1; }
+      else if (k === "d7") { va = a.d7 === null ? -1e9 : a.d7; vb = b.d7 === null ? -1e9 : b.d7; }
+      else if (k === "d30") { va = a.d30 === null ? -1e9 : a.d30; vb = b.d30 === null ? -1e9 : b.d30; }
       else { va = a.total; vb = b.total; }
       return (va - vb) * state.sortDir;
     });
 
     return '<div class="sorts">' + chips + "</div>" +
       (rows.length ? rows.map(function (r) { return rowHtml(r, "list"); }).join("")
-        : '<div class="empty">还没有项目数据。<br>点右上角刷新开始同步。</div>') +
-      '<div class="note">增长率 = 近 7 日增长 ÷ 7 日前的总下载；「—」表示快照天数不足。</div>';
+        : '<div class="empty">作者后台没有返回项目。<br>确认当前账号已发布过项目。</div>') +
+      '<div class="note">昨日 / 7 日 / 30 日下载量取自作者后台的下载统计，与后台「Statistics → Downloads」一致。</div>';
   }
 
   function renderAnalysis(c) {
@@ -572,196 +570,96 @@
       }).join("");
     }
 
-    html += '<div class="sec-title"><span>MC 版本分布</span><span>下载占比</span></div>';
-    if (!c.versions.length) html += '<div class="empty">暂无版本数据。</div>';
-    else {
-      var top = c.versions.slice(0, 8);
-      html += top.map(function (v) {
-        var tagCls = v.tier === "主力" ? "t0" : v.tier === "维护" ? "t1" : "t2";
+    html += '<div class="sec-title"><span>MC 版本覆盖</span><span>' +
+      (state.verState === "loading" ? state.verDone + "/" + state.verTotal : "按覆盖项目下载") + "</span></div>";
+    if (state.verState === "loading" && !c.versions.length) {
+      html += '<div class="empty">正在读取各项目的版本覆盖…</div>';
+    } else if (!c.versions.length) {
+      html += '<div class="empty">还没有版本覆盖数据。</div>';
+    } else {
+      var maxDl = c.versions.reduce(function (m, x) { return Math.max(m, x.downloads); }, 0) || 1;
+      html += c.versions.slice(0, 8).map(function (v) {
+        var tagCls = v.coverPct >= 0.5 ? "t0" : v.coverPct >= 0.25 ? "t1" : "t2";
         return '<div class="ver"><div class="ver-name">' + esc(v.ver) + "</div>" +
-          '<div class="ver-bar"><i style="width:' + Math.max(2, Math.round(v.share * 100)) + '%"></i></div>' +
-          '<div class="ver-meta">' + Math.round(v.share * 100) + '%<span class="tag ' + tagCls + '">' + v.tier + "</span></div></div>";
+          '<div class="ver-bar"><i style="width:' + Math.max(2, Math.round((v.downloads / maxDl) * 100)) + '%"></i></div>' +
+          '<div class="ver-meta">' + v.projects + " 项目<span class=\"tag " + tagCls + '">' + Math.round(v.coverPct * 100) + "%</span></div></div>";
       }).join("");
     }
 
     if (c.gaps.length) {
       html += '<div class="sec-title"><span>建议优先补的版本</span></div>';
       html += c.gaps.map(function (g) {
-        return '<div class="pri-reason" style="margin:2px 2px 8px;font-size:11px;color:#b7bfd0">' +
-          "<b>" + esc(g.ver) + "</b>（" + Math.round(g.share * 100) + "% 下载）缺：" +
-          esc(g.projects.slice(0, 4).join("、")) + (g.projects.length > 4 ? " 等 " + g.projects.length + " 个" : "") + "</div>";
+        return '<div class="pri-reason" style="margin:2px 2px 8px;font-size:11px">' +
+          "<b>" + esc(g.ver) + "</b> 缺：" +
+          esc(g.projects.map(function (p) { return p.name; }).join("、")) + "</div>";
       }).join("");
     }
 
-    html += '<div class="note">优先级 = 55% 下载体量（按最大项目归一）+ 25% 近 7 日相对增速 + 15% 距上次发布天数 + 5% 最新版本缺口。' +
-      "以下载量为主，版本号只作微调。版本下载量按文件标注累加，标注多个 MC 版本的文件会重复计数。</div>";
+    html += '<div class="note">优先级 = 55% 下载体量（按最大项目开方归一）+ 25% 近 7 日下载占存量比例 + 15% 距上次发布天数 + 5% 版本缺口。' +
+      "版本覆盖取自各项目的文件版本树；合计下载是「覆盖该版本的项目的总下载」，多版本项目会重复计入。</div>";
     return html;
   }
 
-  function storageBlock() {
-    var st = state.storage;
-    if (!st || !st.id) return "";
-    var isEdge = /Edg\//.test(navigator.userAgent);
-    var base = isEdge
-      ? "%LOCALAPPDATA%\\Microsoft\\Edge\\User Data"
-      : "%LOCALAPPDATA%\\Google\\Chrome\\User Data";
-    var path = base + "\\<配置文件>\\Local Extension Settings\\" + st.id;
-    var kb = st.bytes ? Math.max(1, Math.round(st.bytes / 1024)) : 0;
-    return '<div class="store"><div class="store-t">数据存放位置</div>' +
-      '<div class="store-l">扩展 ID：<code>' + esc(st.id) + "</code></div>" +
-      '<div class="store-l">目录：<code>' + esc(path) + "</code></div>" +
-      '<div class="store-l">占用 ' + (kb ? kb + " KB" : "—") + " · " + (isEdge ? "Edge" : "Chrome") + "</div>" +
-      '<button class="btn ghost" id="cfd-copy" data-path="' + esc(path) + '">复制目录</button>' +
-      '<div class="hint" style="margin-top:8px">这是浏览器的 LevelDB 目录，不要手动改文件。<code>&lt;配置文件&gt;</code> 是 Default 或 Profile 1，在 chrome://version 的「个人资料路径」里能看到；备份整个目录即可带走历史快照。</div>' +
-      "</div>";
-  }
-
-  function renderSetup() {
-    var d = state.data || {};
-    var author = d.author;
-    return '<div class="setup">' +
-      (author
-        ? '<p>当前作者：<b style="color:#fff">' + esc(author.name) + "</b>（ID " + esc(author.id) + "）。输入新的用户名或作者 ID 可切换。</p>"
-        : "<p>填写你的 CurseForge 作者名（或作者 ID）后开始同步。面板只读公开数据，不需要登录凭据。</p>") +
-      '<input id="cfd-input" placeholder="CurseForge 用户名或作者 ID" value="' + esc(state.setupValue || "") + '" spellcheck="false">' +
-      (state.error ? '<div class="err">' + esc(state.error) + "</div>" : "") +
-      '<div style="display:flex;gap:8px;margin-top:12px">' +
-      '<button class="btn" id="cfd-save"' + (state.busy ? " disabled" : "") + ">" +
-      (state.busy ? "解析中…" : author && !state.setupValue ? "重新同步当前作者" : "开始同步") + "</button>" +
-      (author ? '<button class="btn ghost" id="cfd-back">返回面板</button>' : "") +
-      "</div>" +
-      (author
-        ? '<div class="hint" style="margin-top:10px">已积累 ' + Object.keys(d.days || {}).length + " 天快照 · 上次同步 " +
-          (d.lastRefresh ? new Date(d.lastRefresh).toLocaleString("zh-CN", { hour12: false }) : "从未") + "</div>"
-        : "") +
-      (author
-        ? '<div style="margin-top:10px"><button class="btn ghost" id="cfd-reset" style="padding:6px 10px;font-size:11px">清空本地快照并重新同步</button></div>'
-        : "") +
-      '<div class="hint">数据来自 cfwidget（CurseForge 公开数据的第三方镜像），总量与作者后台可能有几个小时延迟。<br>' +
-      "「昨日增长」需要至少两天快照，首次同步后第二天才会出现。</div>" +
-      storageBlock() + "</div>";
-  }
-
   function renderBody() {
-    if (state.mode === "loading") return '<div class="empty">正在读取本地数据…</div>';
-    if (state.mode === "setup") return renderSetup();
-    if (state.mode === "error") return '<div class="empty">' + esc(state.error || "出错了") + '<br><br><button class="btn ghost" id="cfd-retry">重试</button></div>';
+    if (state.mode === "loading") return '<div class="empty">正在读取作者后台数据…</div>';
+    if (state.mode === "error") {
+      return '<div class="empty">' + esc(state.error || "出错了") + '<br><br>' +
+        '<button class="btn ghost" id="cfd-retry">重试</button><br><br>' +
+        '<span style="font-size:11px;color:var(--txt4)">面板需要在已登录的 authors.curseforge.com 页面使用</span></div>';
+    }
 
-    var p = (state.data && state.data.progress) || {};
-    var err = state.error || (state.data && state.data.error);
-    var alert = err && !p.running ? '<div class="alert">' + esc(err) + "</div>" : "";
-
-    var c = S.compute(state.data, Date.now());
-    if (state.tab === "projects") return alert + renderProjects(c);
-    if (state.tab === "analysis") return alert + renderAnalysis(c);
-    return alert + renderOverview(c);
+    var c = S.compute({ rows: state.rows, versionMap: state.versionMap }, Date.now());
+    if (state.tab === "projects") return renderProjects(c);
+    if (state.tab === "analysis") return renderAnalysis(c);
+    return renderOverview(c);
   }
 
-  function renderInner() {
+  function render() {
     renderPill();
     if (state.collapsed) { panel.classList.add("hide"); return; }
     panel.classList.remove("hide");
+    positionPanel();
 
     var tabs =
       state.mode === "main"
         ? '<div class="tabs">' +
-          ["overview:总览", "projects:项目", "analysis:分析"].map(function (t) {
-            var kv = t.split(":");
-            return '<button class="tab' + (state.tab === kv[0] ? " on" : "") + '" data-tab="' + kv[0] + '">' + kv[1] + "</button>";
+          [["overview", "总览"], ["projects", "项目"], ["analysis", "分析"]].map(function (t) {
+            return '<button class="tab' + (state.tab === t[0] ? " on" : "") + '" data-tab="' + t[0] + '">' + t[1] + "</button>";
           }).join("") + "</div>"
         : "";
 
     panel.innerHTML = renderHead() + tabs + '<div class="body">' + renderBody() + "</div>" +
-      '<div class="foot"><span>数据：cfwidget · 仅本机存储</span><span>' +
-      (state.data && state.data.lastRefresh ? "同步于 " + new Date(state.data.lastRefresh).toLocaleString("zh-CN", { hour12: false }).slice(5, -3) : "尚未同步") +
+      '<div class="foot"><span>数据：CurseForge 作者后台</span><span>' +
+      (state.agg && state.agg.at ? "同步于 " + new Date(state.agg.at).toLocaleString("zh-CN", { hour12: false }).slice(5, -3) : "尚未同步") +
       "</span></div>";
 
-    bindPanelEvents();
+    bindEvents();
   }
 
-  function render() {
-    try {
-      renderInner();
-    } catch (e) {
-      var msg = (e && e.message) || String(e);
-      pill.innerHTML = '<div class="logo">!</div><div class="pill-text"><span class="pill-k">面板错误</span>' +
-        '<span class="pill-d">' + esc(msg.slice(0, 60)) + "</span></div>";
-      pill.title = msg;
-      try { console.error("[MC作者工具]", e); } catch (err) {}
-    }
-  }
-
-  function bindPanelEvents() {
+  function bindEvents() {
     var close = shadow.getElementById("cfd-close");
     if (close) close.onclick = function () { state.collapsed = true; render(); };
 
     var themeBtn = shadow.getElementById("cfd-theme");
     if (themeBtn) themeBtn.onclick = function () {
-      var t = state.theme === "dark" ? "light" : "dark";
-      state.theme = t;
-      wrap.dataset.theme = t;
-      try { localStorage.setItem("cfdash:theme", t); } catch (e) {}
+      state.theme = state.theme === "light" ? "dark" : "light";
+      wrap.dataset.theme = state.theme;
+      try { localStorage.setItem(THEME_KEY, state.theme); } catch (e) {}
       render();
     };
 
     var refresh = shadow.getElementById("cfd-refresh");
-    if (refresh) refresh.onclick = doRefresh;
-
-    var settings = shadow.getElementById("cfd-settings");
-    if (settings) settings.onclick = function () {
-      state.mode = "setup";
-      state.error = "";
-      render();
-    };
-
-    var back = shadow.getElementById("cfd-back");
-    if (back) back.onclick = function () { state.mode = "main"; state.error = ""; render(); };
-
-    var save = shadow.getElementById("cfd-save");
-    if (save) save.onclick = submitSetup;
-
-    var input = shadow.getElementById("cfd-input");
-    if (input) {
-      input.addEventListener("keydown", function (e) { if (e.key === "Enter") submitSetup(); });
-      input.addEventListener("input", function () { state.setupValue = input.value; });
-    }
+    if (refresh) refresh.onclick = function () { state.versionMap = {}; state.verState = "idle"; load(); };
 
     var retry = shadow.getElementById("cfd-retry");
-    if (retry) retry.onclick = function () { state.mode = "loading"; load(true); };
-
-    var copyBtn = shadow.getElementById("cfd-copy");
-    if (copyBtn) copyBtn.onclick = function () {
-      var text = copyBtn.getAttribute("data-path") || "";
-      var restore = function () { copyBtn.textContent = "复制目录"; };
-      var done = function () { copyBtn.textContent = "已复制"; setTimeout(restore, 1500); };
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(text).then(done, function () {
-          copyBtn.textContent = "复制失败，请手动选中";
-          setTimeout(restore, 1800);
-        });
-      } else {
-        copyBtn.textContent = "请手动选中复制";
-        setTimeout(restore, 1800);
-      }
-    };
-
-    var resetBtn = shadow.getElementById("cfd-reset");
-    if (resetBtn) resetBtn.onclick = function () {
-      if (!window.confirm("清空本地快照并重新同步？历史增长数据会丢失。")) return;
-      state.busy = true;
-      render();
-      send({ type: "cfd:reset" }).then(function (res) {
-        state.busy = false;
-        if (!res.ok) { state.error = res.error || "清空失败"; render(); return; }
-        state.error = "";
-        state.mode = "main";
-        load(true);
-        startPolling();
-      });
-    };
+    if (retry) retry.onclick = function () { load(); };
 
     shadow.querySelectorAll("[data-tab]").forEach(function (b) {
-      b.onclick = function () { state.tab = b.getAttribute("data-tab"); render(); };
+      b.onclick = function () {
+        state.tab = b.getAttribute("data-tab");
+        render();
+        if (state.tab === "analysis" && state.verState === "idle") loadVersions();
+      };
     });
 
     shadow.querySelectorAll("[data-sort]").forEach(function (b) {
@@ -776,5 +674,5 @@
 
   /* ---------- 启动 ---------- */
   render();
-  load(true);
+  load();
 })();
