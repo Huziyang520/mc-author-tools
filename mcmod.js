@@ -844,7 +844,7 @@
     } else {
       main = state.author.name;
       var sum = M.sumHot(state.mods);
-      sub = state.mods.length + " 个模组" + (sum.counted ? " · 指数 " + M.fmtNum(sum.hot) : "");
+      sub = state.mods.length + " 个项目" + (sum.counted ? " · 指数 " + M.fmtNum(sum.hot) : "");
     }
     pill.innerHTML =
       '<div class="logo">B</div><div class="pill-text"><span class="pill-k">' + esc(main) + "</span>" +
