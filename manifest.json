@@ -1,18 +1,20 @@
 {
   "manifest_version": 3,
-  "name": "MC 下载面板分析",
-  "version": "1.3.0",
-  "description": "在 CurseForge 作者后台展示各项目总下载量、每日增长与更新优先级、MC 版本适配分析。",
+  "name": "MC作者工具",
+  "version": "2.0.0",
+  "description": "作者向工具：CurseForge 项目下载量 / 更新优先级，MC百科作者项目热度、评论浏览与审核催审。",
   "permissions": ["storage", "alarms"],
   "host_permissions": [
     "https://authors.curseforge.com/*",
-    "https://api.cfwidget.com/*"
+    "https://api.cfwidget.com/*",
+    "https://www.mcmod.cn/*",
+    "https://center.mcmod.cn/*"
   ],
   "background": {
     "service_worker": "background.js"
   },
   "action": {
-    "default_title": "MC 下载面板分析",
+    "default_title": "MC作者工具",
     "default_icon": {
       "16": "icons/icon16.png",
       "48": "icons/icon48.png",
@@ -28,6 +30,11 @@
     {
       "matches": ["https://authors.curseforge.com/*"],
       "js": ["lib/stats.js", "content.js"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": ["https://www.mcmod.cn/*", "https://center.mcmod.cn/*"],
+      "js": ["lib/mcmod.js", "mcmod.js"],
       "run_at": "document_idle"
     }
   ]

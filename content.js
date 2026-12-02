@@ -227,7 +227,7 @@
 
   var pill = document.createElement("div");
   pill.className = "pill";
-  pill.title = "打开下载分析面板";
+  pill.title = "打开作者工具面板";
 
   var panel = document.createElement("div");
   panel.className = "panel hide";
@@ -446,7 +446,7 @@
       '<div class="logo">M</div>' +
       '<div class="pill-text"><span class="pill-k">' + esc(main) + "</span>" +
       '<span class="pill-d ' + tone + '">' + esc(sub) + "</span></div>";
-    pill.title = noAuthor ? "未设置 CurseForge 作者名，点开填写" : "打开下载分析面板";
+    pill.title = noAuthor ? "未设置 CurseForge 作者名，点开填写" : "打开作者工具面板";
   }
 
   function renderHead() {
@@ -456,8 +456,8 @@
     var pct = p.total ? Math.round((p.done / p.total) * 100) : 0;
     return (
       '<div class="head">' +
-      '<div><h1>MC 下载面板分析</h1><div class="sub">' +
-      (author ? esc(author.name) + " · " + (d.lastRefresh ? ago(d.lastRefresh) + "更新" : "等待首次同步") : "CurseForge 作者后台") +
+      '<div><h1>MC作者工具</h1><div class="sub">' +
+      (author ? "CurseForge · " + esc(author.name) + " · " + (d.lastRefresh ? ago(d.lastRefresh) + "更新" : "等待首次同步") : "CurseForge 作者后台") +
       "</div></div><div class=\"spacer\"></div>" +
       (state.mode === "main"
         ? '<button class="icon-btn" id="cfd-refresh" title="立即刷新"' + (state.busy || p.running ? " disabled" : "") + ">⟳</button>" +
@@ -561,7 +561,7 @@
   }
 
   function renderAnalysis(c) {
-    var html = '<div class="sec-title"><span>更新优先级</span><span>0–1</span></div>';
+    var html = '<div class="sec-title"><span>更新优先级</span><span>以下载量为主</span></div>';
     if (!c.priority.length) html += '<div class="empty">需要项目数据才能排序。</div>';
     else {
       html += c.priority.slice(0, 6).map(function (p, i) {
@@ -593,8 +593,8 @@
       }).join("");
     }
 
-    html += '<div class="note">优先级 = 45% 近 7 日相对增速 + 30% 距上次发布天数 + 25% 最新版本缺口。' +
-      "版本下载量按文件标注累加，标注多个 MC 版本的文件会重复计数。</div>";
+    html += '<div class="note">优先级 = 55% 下载体量（按最大项目归一）+ 25% 近 7 日相对增速 + 15% 距上次发布天数 + 5% 最新版本缺口。' +
+      "以下载量为主，版本号只作微调。版本下载量按文件标注累加，标注多个 MC 版本的文件会重复计数。</div>";
     return html;
   }
 
@@ -687,7 +687,7 @@
       pill.innerHTML = '<div class="logo">!</div><div class="pill-text"><span class="pill-k">面板错误</span>' +
         '<span class="pill-d">' + esc(msg.slice(0, 60)) + "</span></div>";
       pill.title = msg;
-      try { console.error("[MC下载面板分析]", e); } catch (err) {}
+      try { console.error("[MC作者工具]", e); } catch (err) {}
     }
   }
 

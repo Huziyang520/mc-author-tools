@@ -299,6 +299,36 @@ if (hasChrome) {
           return sendResponse({ ok: true });
         }
 
+        /* MC百科：作者中心等非 www 子域的页面经后台取数据（公开页面不需要登录态） */
+        if (msg.type === "mcm:fetch") {
+          if (!/^https:\/\/(www|center)\.mcmod\.cn\//.test(msg.url || "")) {
+            return sendResponse({ ok: false, status: 0, error: "只允许请求 mcmod.cn" });
+          }
+          const ctl = new AbortController();
+          const timer = setTimeout(() => ctl.abort(), 20000);
+          try {
+            const headers = { "X-Requested-With": "XMLHttpRequest" };
+            if (msg.body) headers["Content-Type"] = "application/x-www-form-urlencoded; charset=UTF-8";
+            const res = await fetch(msg.url, {
+              method: msg.method || "GET",
+              credentials: "include",
+              signal: ctl.signal,
+              headers,
+              body: msg.body || undefined
+            });
+            const text = await res.text();
+            return sendResponse({ ok: res.ok, status: res.status, text });
+          } catch (e) {
+            return sendResponse({
+              ok: false,
+              status: 0,
+              error: e && e.name === "AbortError" ? "请求超时" : (e && e.message) || "网络错误"
+            });
+          } finally {
+            clearTimeout(timer);
+          }
+        }
+
         return sendResponse({ ok: false, error: "未知消息类型" });
       } catch (e) {
         return sendResponse({ ok: false, error: e.message || String(e) });
