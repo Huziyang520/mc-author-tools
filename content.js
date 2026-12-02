@@ -362,7 +362,10 @@
     try {
       var projects = await api(API.projects);
       if (!Array.isArray(projects)) throw new Error("项目列表返回格式异常");
+      // 只统计 Minecraft（gameId 432），与后台统计页的 Minecraft 页签口径一致
+      projects = projects.filter(function (p) { return p.gameId === undefined || p.gameId === 432; });
       var ids = projects.map(function (p) { return p.id; }).join(",");
+      if (!ids) throw new Error("账号下没有已发布的 Minecraft 项目");
 
       var results = await Promise.all([
         api(API.query(9), { project_ids: ids }),
