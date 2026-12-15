@@ -13,6 +13,7 @@
   var POS_KEY = "mcam:pos";
   var THEME_KEY = "mcam:theme";
   var AUTHOR_KEY = "mcam:author";
+  var SNAP_KEY = "mcam:snapshot";
   var HOT_KEY = "mcam:hot";
   var HOT_TTL = 6 * 3600 * 1000;
   var COMMENT_TTL = 10 * 60 * 1000;
@@ -37,6 +38,8 @@
     mode: "loading", // loading | setup | main | error
     tab: "mods",
     error: "",
+    fetching: false,
+    dataAt: 0,
 
     hotState: "idle", // idle | loading | done
     hotDone: 0,
@@ -453,19 +456,27 @@
   })();
 
   /* ---------- 数据：作者与热度 ---------- */
-  function detectAuthorId() {
-    var m = /^\/author\/(\d+)\.html/.exec(location.pathname);
-    return m ? m[1] : "";
-  }
-
   async function loadAuthor(id, opts) {
     opts = opts || {};
     var seq = ++state.authorSeq;
-    state.mode = "loading";
+    var same = !opts.fresh && state.mode === "main" && state.author && String(state.author.id) === String(id);
+    if (!same) {
+      var known = state.author && String(state.author.id) === String(id) ? state.author : null;
+      state.author = known || { id: String(id), name: String(id) };
+      state.mods = [];
+      state.dataAt = 0;
+      state.comments = {};
+      state.commentFilter = "all";
+      state.commentVisible = 30;
+      state.review = { items: [], at: 0, source: "", error: "" };
+    }
+    state.mode = "main";
+    state.fetching = true;
     state.error = "";
     state.hotState = "idle";
     state.commentBusy = false;
     state.reviewBusy = false;
+    storeSet({ [AUTHOR_KEY]: state.author });
     render();
     try {
       var html = await mcText("/author/" + encodeURIComponent(id) + ".html");
@@ -481,26 +492,38 @@
       state.commentFilter = "all";
       state.commentVisible = 30;
       state.mode = "main";
+      state.dataAt = Date.now();
+      state.fetching = false;
       storeSet({ [AUTHOR_KEY]: state.author });
+      saveSnapshot();
       render();
-      loadHot();
-      if (state.tab === "comments") loadComments();
-      if (state.tab === "review") loadReview();
-      if (opts.auto) toast("已切换到本页作者：" + state.author.name);
+      await loadHot(!!opts.analyze);
     } catch (e) {
       if (seq !== state.authorSeq) return;
-      state.mode = "error";
+      state.fetching = false;
       state.error = (e && e.message) || "读取作者主页失败";
       render();
     }
   }
 
-  async function loadHot() {
+  function saveSnapshot() {
+    if (!state.author) return;
+    storeSet({
+      [SNAP_KEY]: {
+        author: state.author,
+        mods: state.mods,
+        at: state.dataAt || Date.now()
+      }
+    });
+  }
+
+  async function loadHot(force) {
     if (state.hotState === "loading") return;
     var seq = state.authorSeq;
-    var todo = state.mods.filter(function (m) { return !m.hot; });
+    var todo = state.mods.filter(function (m) { return force || !m.hot; });
     if (!todo.length) {
       state.hotState = "done";
+      saveSnapshot();
       render();
       return;
     }
@@ -531,6 +554,7 @@
     if (seq !== state.authorSeq) return;
     state.hotState = "done";
     storeSet({ [HOT_KEY]: hotCache });
+    saveSnapshot();
     render();
   }
 
@@ -846,15 +870,23 @@
 
   function renderPill() {
     var main, sub = "";
-    if (state.mode === "error") { main = "百科读取失败"; sub = "点开查看原因"; }
+    if (state.mode === "error" || (state.error && !state.dataAt)) { main = "百科读取失败"; sub = "点开查看原因"; }
     else if (!state.author) { main = "百科作者工具"; sub = "点开填写作者 ID"; }
+    else if (state.fetching) { main = state.author.name; sub = "正在抓取作者主页…"; }
     else if (state.hotState === "loading") {
       main = state.author.name;
       sub = "读取热度 " + state.hotDone + "/" + state.hotTotal;
+    } else if (state.error) {
+      main = state.author.name;
+      sub = "抓取失败，显示上次数据";
     } else {
       main = state.author.name;
-      var sum = M.sumHot(state.mods);
-      sub = state.mods.length + " 个项目" + (sum.counted ? " · 指数 " + M.fmtNum(sum.hot) : "");
+      if (!state.dataAt) {
+        sub = "点开手动抓取分析";
+      } else {
+        var sum = M.sumHot(state.mods);
+        sub = state.mods.length + " 个项目" + (sum.counted ? " · 指数 " + M.fmtNum(sum.hot) : "");
+      }
     }
     pill.innerHTML =
       '<div class="logo">B</div><div class="pill-text"><span class="pill-k">' + esc(main) + "</span>" +
@@ -866,17 +898,18 @@
     var sub = state.author
       ? "MC百科 · " + state.author.name + (state.mods.length ? " · " + state.mods.length + " 个项目" : "")
       : "MC百科作者面板";
-    var pct = state.hotTotal ? Math.round((state.hotDone / state.hotTotal) * 100) : 0;
+    var busy = state.fetching || state.hotState === "loading";
+    var pct = state.hotState === "loading" && state.hotTotal ? Math.round((state.hotDone / state.hotTotal) * 100) : 0;
     return '<div class="head"><div style="min-width:0"><h1>MC作者工具</h1>' +
       '<div class="sub">' + esc(sub) + "</div></div><div class=\"spacer\"></div>" +
       (state.mode === "main"
-        ? '<button class="icon-btn" data-act="refresh" title="刷新作者与数据">⟳</button>' +
+        ? '<button class="icon-btn" data-act="refresh" title="重新抓取并分析（不会自动抓取）"' + (busy ? " disabled" : "") + ">⟳</button>" +
           '<button class="icon-btn" data-act="settings" title="更换作者">⚙</button>'
         : "") +
       '<button class="icon-btn" data-act="theme" title="日间 / 夜间">' + (state.theme === "light" ? ICON_MOON : ICON_SUN) + "</button>" +
       '<button class="icon-btn" data-act="close" title="收起">✕</button></div>' +
-      '<div class="progress' + (state.hotState === "loading" ? "" : " idle") + '"><i style="width:' +
-      (state.hotState === "loading" ? Math.max(4, pct) : 0) + '%"></i></div>';
+      '<div class="progress' + (busy ? "" : " idle") + '"><i style="width:' +
+      (busy ? Math.max(4, pct) : 0) + '%"></i></div>';
   }
 
   function kpi(label, value, hint) {
@@ -886,6 +919,13 @@
   }
 
   function renderMods() {
+    if (!state.dataAt) {
+      if (state.fetching) return '<div class="empty">正在抓取作者主页…</div>';
+      return '<div class="empty">还没有抓取 <b>' + esc(state.author ? state.author.name : "") + "</b> 的项目数据。<br>" +
+        "数据只在你点击按钮时抓取，不会自动读取。<br>" +
+        '<button class="btn ghost sm" data-act="refresh" style="margin-top:10px">抓取分析</button></div>';
+    }
+
     var sum = M.sumHot(state.mods);
     var types = {};
     state.mods.forEach(function (m) { types[m.type] = (types[m.type] || 0) + 1; });
@@ -898,13 +938,16 @@
 
     var html = '<div class="kpis">' +
       kpi("项目", String(state.mods.length), typeText) +
-      kpi("昨日指数", sum.counted ? M.fmtNum(sum.hot) : "—", sum.counted ? "已取 " + sum.counted + "/" + state.mods.length : "读取中…") +
+      kpi("昨日指数", sum.counted ? M.fmtNum(sum.hot) : "—", sum.counted ? "已取 " + sum.counted + "/" + state.mods.length : (state.hotState === "loading" ? "读取中…" : "未取到热度")) +
       kpi("总浏览", sum.counted ? M.fmtNum(sum.views) : "—", "全部项目合计") +
       kpi("最近编辑", newest ? M.ago(newest) : "—", "最新的项目动态") +
       "</div>";
 
+    var busy = state.fetching || state.hotState === "loading";
     html += '<div class="sorts">' +
       chip("hot", "按昨日指数") + chip("views", "按总浏览") + chip("edit", "按最近编辑") +
+      '<button class="mini" data-act="refresh" style="margin-left:auto"' + (busy ? " disabled" : "") + ">" +
+      (busy ? "抓取中…" : "重新抓取分析") + "</button>" +
       "</div>";
 
     if (!state.mods.length) {
@@ -942,7 +985,8 @@
         '<div class="row-right">' + right + "</div></div>";
     }).join("");
 
-    html += '<div class="note">指数取模组页的「昨日指数」，按天更新；总浏览为站点统计。点击模组名可打开百科页面。</div>';
+    html += '<div class="note">指数取模组页的「昨日指数」，按天更新；总浏览为站点统计。点击模组名可打开百科页面。<br>' +
+      "上次抓取：" + esc(state.dataAt ? M.ago(state.dataAt) : "—") + "。只在你点击「重新抓取分析」时更新，不会自动抓取。</div>";
     return html;
   }
 
@@ -1008,6 +1052,12 @@
 
   function renderReview() {
     var r = state.review;
+    if (!r.at) {
+      if (state.reviewBusy) return '<div class="empty">正在读取审核列表…</div>';
+      return '<div class="empty">还没有读取审核列表。<br>' +
+        "读取的是「只显示我提交的」审核项，只在你点击时抓取。<br>" +
+        '<button class="btn ghost sm" data-act="reload-review" style="margin-top:10px">读取审核列表</button></div>';
+    }
     var counts = { waiting: 0, passed: 0, rejected: 0, other: 0 };
     r.items.forEach(function (it) {
       if (it.kind === "waiting") counts.waiting++;
@@ -1089,16 +1139,16 @@
     return '<div class="setup">' +
       (d
         ? '<p>当前作者：<b>' + esc(d.name) + "</b>（ID " + esc(d.id) + "）</p>"
-        : "<p>填写 MC百科作者的主页 ID 或链接，面板会读取该作者的项目、热度、评论与审核状态。</p>") +
-      '<input class="txt" id="mcam-input" placeholder="作者 ID 或主页链接，例如 22844" value="' +
+        : "<p>填写 MC百科作者的主页 ID 或链接。面板只使用这里保存的作者，不会因为打开别的作者主页而切换。</p>") +
+      '<input class="txt" id="mcam-input" placeholder="作者 ID 或主页链接，例如 <author-id>" value="' +
       esc(state.setupValue || (d ? d.id : "")) + '" spellcheck="false">' +
       '<div class="err" id="mcam-err"></div>' +
       '<div style="display:flex;gap:8px;margin-top:10px">' +
-      '<button class="btn" data-act="save">开始读取</button>' +
+      '<button class="btn" data-act="save">保存并抓取分析</button>' +
       (d ? '<button class="btn ghost" data-act="back">返回面板</button>' : "") +
       "</div>" +
-      '<div class="hint">· 作者主页地址形如 <b>www.mcmod.cn/author/22844.html</b>，把其中数字填进来即可。<br>' +
-      "· 在作者主页上打开时，面板会自动识别本页作者。<br>" +
+      '<div class="hint">· 作者主页地址形如 <b>www.mcmod.cn/author/&lt;author-id&gt;.html</b>，把其中数字填进来即可。<br>' +
+      "· 保存后会记住这个作者，之后打开任何页面都默认用它；只有点「抓取分析 / 重新抓取分析」才会发请求。<br>" +
       "· 只读取公开页面与站点公开接口；催审使用你已登录的账号。</div>" +
       "</div>";
   }
@@ -1110,9 +1160,10 @@
       return '<div class="empty">' + esc(state.error || "出错了") + '<br><br>' +
         '<button class="btn ghost" data-act="settings">换一个作者</button></div>';
     }
-    if (state.tab === "comments") return renderComments();
-    if (state.tab === "review") return renderReview();
-    return renderMods();
+    var alert = state.error ? '<div class="alert">' + esc(state.error) + "</div>" : "";
+    if (state.tab === "comments") return alert + renderComments();
+    if (state.tab === "review") return alert + renderReview();
+    return alert + renderMods();
   }
 
   function render() {
@@ -1158,7 +1209,7 @@
     }
     state.setupValue = raw;
     state.tab = "mods";
-    await loadAuthor(id);
+    await loadAuthor(id, { analyze: true, fresh: true });
   }
 
   function cleanAuthorId(raw) {
@@ -1171,10 +1222,8 @@
   }
 
   function reloadAll() {
-    if (!state.author) return;
-    state.comments = {};
-    state.review = { items: [], at: 0, source: "", error: "" };
-    loadAuthor(state.author.id);
+    if (!state.author || state.fetching || state.hotState === "loading") return;
+    loadAuthor(state.author.id, { analyze: true });
   }
 
   panel.addEventListener("click", function (e) {
@@ -1191,15 +1240,13 @@
       return;
     }
     if (act === "refresh") { reloadAll(); return; }
-    if (act === "settings") { state.mode = "setup"; render(); return; }
+    if (act === "settings") { state.setupValue = ""; state.mode = "setup"; render(); return; }
     if (act === "back") { state.mode = "main"; render(); return; }
     if (act === "save") { submitSetup(); return; }
     if (act === "tab") {
       state.tab = el.getAttribute("data-tab");
       resetScroll = true;
       render();
-      if (state.tab === "comments" && !Object.keys(state.comments).length) loadComments();
-      if (state.tab === "review" && !state.review.at) loadReview();
       return;
     }
     if (act === "sort") { state.sortMods = el.getAttribute("data-key"); render(); return; }
@@ -1280,18 +1327,21 @@
   }
 
   async function init() {
-    var got = await storeGet([AUTHOR_KEY, HOT_KEY, URGE_KEY]);
+    var got = await storeGet([AUTHOR_KEY, HOT_KEY, URGE_KEY, SNAP_KEY]);
     hotCache = got[HOT_KEY] && typeof got[HOT_KEY] === "object" ? got[HOT_KEY] : {};
     state.cooldowns = got[URGE_KEY] && typeof got[URGE_KEY] === "object" ? got[URGE_KEY] : {};
     var savedAuthor = got[AUTHOR_KEY];
-    var pageAuthor = detectAuthorId();
+    var snap = got[SNAP_KEY];
 
-    if (pageAuthor && (!savedAuthor || String(savedAuthor.id) !== pageAuthor)) {
-      await loadAuthor(pageAuthor, { auto: !!savedAuthor });
-      return;
-    }
     if (savedAuthor && savedAuthor.id) {
-      await loadAuthor(savedAuthor.id);
+      state.author = { id: String(savedAuthor.id), name: savedAuthor.name || String(savedAuthor.id) };
+      if (snap && snap.author && String(snap.author.id) === state.author.id && Array.isArray(snap.mods)) {
+        state.author = { id: state.author.id, name: snap.author.name || state.author.name };
+        state.mods = snap.mods;
+        state.dataAt = Number(snap.at) || 0;
+      }
+      state.mode = "main";
+      render();
       return;
     }
 
