@@ -10,15 +10,9 @@
   var M = window.MCMod;
   var IS_WWW = location.hostname === "www.mcmod.cn";
   var HOST_ID = "mcam-host";
-  var POS_KEY = "mcam:pos";
-  var THEME_KEY = "mcam:theme";
   var AUTHOR_KEY = "mcam:author";
-  var SNAP_KEY = "mcam:snapshot";
-  var HOT_KEY = "mcam:hot";
-  var REVIEW_KEY = "mcam:review";
   var HOT_TTL = 6 * 3600 * 1000;
   var COMMENT_TTL = 10 * 60 * 1000;
-  var URGE_KEY = "mcam:urge";
   var URGE_COOLDOWN = 60 * 60 * 1000;
   var URGE_COOLDOWN_LONG = 24 * 60 * 60 * 1000;
   var COMMENT_PAGE_MAX = 3;
@@ -373,7 +367,6 @@
 
   var wrap = document.createElement("div");
   wrap.className = "wrap";
-  try { state.theme = localStorage.getItem(THEME_KEY) || "light"; } catch (e) {}
   wrap.dataset.theme = state.theme;
 
   var pill = document.createElement("div");
@@ -402,16 +395,6 @@
 
   (function enableDrag() {
     var dragging = false, moved = false, sx = 0, sy = 0, ox = 0, oy = 0;
-
-    try {
-      var saved = JSON.parse(localStorage.getItem(POS_KEY) || "null");
-      if (saved && typeof saved.x === "number") {
-        var wx = Math.min(Math.max(8, saved.x), Math.max(8, window.innerWidth - 150));
-        var wy = Math.min(Math.max(8, saved.y), Math.max(8, window.innerHeight - 46));
-        wrap.style.right = "auto"; wrap.style.left = wx + "px";
-        wrap.style.top = wy + "px"; wrap.style.bottom = "auto";
-      }
-    } catch (e) {}
 
     window.addEventListener("resize", function () {
       if (wrap.style.left) {
@@ -447,8 +430,6 @@
       try { pill.releasePointerCapture(e.pointerId); } catch (err) {}
       if (moved) {
         state.dragEndedAt = Date.now();
-        var r = wrap.getBoundingClientRect();
-        try { localStorage.setItem(POS_KEY, JSON.stringify({ x: Math.round(r.left), y: Math.round(r.top) })); } catch (err) {}
         return;
       }
       togglePanel();
@@ -496,9 +477,9 @@
       state.dataAt = Date.now();
       state.fetching = false;
       storeSet({ [AUTHOR_KEY]: state.author });
-      saveSnapshot();
       render();
       await loadHot(!!opts.analyze);
+      if (state.tab === "comments") loadComments();
     } catch (e) {
       if (seq !== state.authorSeq) return;
       state.fetching = false;
@@ -507,24 +488,12 @@
     }
   }
 
-  function saveSnapshot() {
-    if (!state.author) return;
-    storeSet({
-      [SNAP_KEY]: {
-        author: state.author,
-        mods: state.mods,
-        at: state.dataAt || Date.now()
-      }
-    });
-  }
-
   async function loadHot(force) {
     if (state.hotState === "loading") return;
     var seq = state.authorSeq;
     var todo = state.mods.filter(function (m) { return force || !m.hot; });
     if (!todo.length) {
       state.hotState = "done";
-      saveSnapshot();
       render();
       return;
     }
@@ -554,8 +523,6 @@
     await Promise.all([worker(), worker()]);
     if (seq !== state.authorSeq) return;
     state.hotState = "done";
-    storeSet({ [HOT_KEY]: hotCache });
-    saveSnapshot();
     render();
   }
 
@@ -737,7 +704,6 @@
     if (live.length) {
       state.review = { items: live, at: Date.now(), source: "page", error: "" };
       state.reviewBusy = false;
-      saveReview();
       render();
       return;
     }
@@ -754,9 +720,8 @@
       }
       if (parsed.items.length || parsed.empty) {
         state.review = { items: parsed.items, at: Date.now(), source: "fetch", error: error };
-        saveReview();
       } else {
-        /* 未登录 / 读到的不是「我提交的」列表：保留本机已有记录，只提示这次刷新失败 */
+        /* 未登录 / 读到的不是「我提交的」列表：保留已有记录，只提示这次刷新失败 */
         state.review = Object.assign({}, state.review, { error: error || "读取不到审核列表" });
       }
     } catch (e) {
@@ -764,16 +729,6 @@
     }
     state.reviewBusy = false;
     render();
-  }
-
-  function saveReview() {
-    storeSet({
-      [REVIEW_KEY]: {
-        items: state.review.items,
-        at: state.review.at,
-        source: state.review.source
-      }
-    });
   }
 
   /* ---------- 催审 ---------- */
@@ -792,7 +747,6 @@
     Object.keys(state.cooldowns).forEach(function (id) {
       if (now - state.cooldowns[id].at > 7 * 86400000) delete state.cooldowns[id];
     });
-    storeSet({ [URGE_KEY]: state.cooldowns });
   }
 
   async function urgeOne(id) {
@@ -1032,8 +986,14 @@
     var list = collectComments();
     if (!list.length) {
       if (!state.commentBusy) {
-        html += '<div class="empty">还没有评论数据。<br>' +
-          '<button class="btn ghost sm" data-act="reload-comments" style="margin-top:8px">读取评论</button></div>';
+        if (state.fetching || state.hotState === "loading") {
+          html += '<div class="empty">正在读取项目列表与热度，稍后自动加载评论…</div>';
+        } else if (!state.mods.length) {
+          html += '<div class="empty">' + (state.dataAt ? "这个作者没有项目，暂无评论。" : "还没有项目列表，请先抓取作者数据。") + "</div>";
+        } else {
+          html += '<div class="empty">还没有评论数据。<br>' +
+            '<button class="btn ghost sm" data-act="reload-comments" style="margin-top:8px">读取评论</button></div>';
+        }
       }
       return html;
     }
@@ -1073,9 +1033,8 @@
     if (!r.at) {
       if (state.reviewBusy) return '<div class="empty">正在读取审核列表…</div>';
       var errHtml = r.error ? '<div class="alert" style="margin-bottom:9px">' + esc(r.error) + "</div>" : "";
-      return errHtml + '<div class="empty">本机还没有审核列表记录。<br>' +
-        "审核列表会存在本机，平时打开直接显示；第一次需要到审核列表页（只显示我提交的）或点下面按钮读取一次。<br>" +
-        '<button class="btn ghost sm" data-act="reload-review" style="margin-top:10px">读取并保存到本机</button></div>';
+      return errHtml + '<div class="empty">还没有读取审核列表。<br>' +
+        '<button class="btn ghost sm" data-act="reload-review" style="margin-top:10px">读取审核列表</button></div>';
     }
     var counts = { waiting: 0, passed: 0, rejected: 0, other: 0 };
     r.items.forEach(function (it) {
@@ -1149,8 +1108,8 @@
       html += '<div class="note">站点的催审按钮当前全部不可用（未满 24 小时、已催过或当日额度用尽），面板不会绕过站点限制。</div>';
     }
 
-    html += '<div class="note">审核列表保存在本机，上次更新：' + esc(r.at ? M.ago(r.at) : "—") +
-      "。平时直接读本机记录，不发请求；点「刷新列表」才从站点更新。催审只在站点给出催审按钮时可用：提交满 24 小时后可催，之后每小时一次。</div>";
+    html += '<div class="note">审核状态与条目来自站点审核列表（最近 100 条，只显示我提交的），上次读取：' + esc(r.at ? M.ago(r.at) : "—") +
+      "。打开「审核」页签时自动读取，点「刷新列表」可手动更新；数据不存本机。催审只在站点给出催审按钮时可用：提交满 24 小时后可催，之后每小时一次。</div>";
     return html;
   }
 
@@ -1206,8 +1165,8 @@
       : "";
 
     panel.innerHTML = renderHead() + tabs + '<div class="body">' + renderBody() + "</div>" +
-      '<div class="foot"><span>数据：MC百科页面 · 仅本机存储</span><span>' +
-      (state.review.at ? "审核同步 " + M.ago(state.review.at) : "MC百科作者工具") + "</span></div>";
+      '<div class="foot"><span>数据：MC百科页面 · 本机只保存默认作者</span><span>' +
+      (state.review.at ? "审核读取 " + M.ago(state.review.at) : "MC百科作者工具") + "</span></div>";
 
     var nb = shadow.querySelector(".body");
     if (nb) nb.scrollTop = resetScroll ? 0 : lastScroll;
@@ -1255,7 +1214,6 @@
     if (act === "theme") {
       state.theme = state.theme === "light" ? "dark" : "light";
       wrap.dataset.theme = state.theme;
-      try { localStorage.setItem(THEME_KEY, state.theme); } catch (err) {}
       render();
       return;
     }
@@ -1267,6 +1225,11 @@
       state.tab = el.getAttribute("data-tab");
       resetScroll = true;
       render();
+      if (state.tab === "comments") {
+        if (!state.mods.length && !state.dataAt && !state.fetching) reloadAll();
+        else if (!Object.keys(state.comments).length) loadComments();
+      }
+      if (state.tab === "review" && !state.review.at) loadReview();
       return;
     }
     if (act === "sort") { state.sortMods = el.getAttribute("data-key"); render(); return; }
@@ -1347,46 +1310,34 @@
   }
 
   async function init() {
-    var got = await storeGet([AUTHOR_KEY, HOT_KEY, URGE_KEY, SNAP_KEY, REVIEW_KEY]);
-    hotCache = got[HOT_KEY] && typeof got[HOT_KEY] === "object" ? got[HOT_KEY] : {};
-    state.cooldowns = got[URGE_KEY] && typeof got[URGE_KEY] === "object" ? got[URGE_KEY] : {};
+    /* 旧版本留下的快照 / 缓存 / 界面状态一律清掉：本机只保留默认作者 */
+    try {
+      if (chrome.storage.local.remove) {
+        chrome.storage.local.remove(["mcam:snapshot", "mcam:hot", "mcam:review", "mcam:urge"]).catch(function () {});
+      }
+    } catch (e) {}
+    try {
+      localStorage.removeItem("mcam:pos");
+      localStorage.removeItem("mcam:theme");
+    } catch (e) {}
+
+    var got = await storeGet([AUTHOR_KEY]);
     var savedAuthor = got[AUTHOR_KEY];
-    var snap = got[SNAP_KEY];
-    var savedReview = got[REVIEW_KEY];
-    if (savedReview && Array.isArray(savedReview.items)) {
-      state.review = {
-        items: savedReview.items,
-        at: Number(savedReview.at) || 0,
-        source: savedReview.source || "local",
-        error: ""
-      };
-    }
 
     if (savedAuthor && savedAuthor.id) {
       state.author = { id: String(savedAuthor.id), name: savedAuthor.name || String(savedAuthor.id) };
-      if (snap && snap.author && String(snap.author.id) === state.author.id && Array.isArray(snap.mods)) {
-        state.author = { id: state.author.id, name: snap.author.name || state.author.name };
-        state.mods = snap.mods;
-        state.dataAt = Number(snap.at) || 0;
-      }
       state.mode = "main";
     } else {
       state.mode = "setup";
-      try {
-        if (!sessionStorage.getItem("mcam:autoopen")) {
-          sessionStorage.setItem("mcam:autoopen", "1");
-          state.collapsed = false;
-        }
-      } catch (e) {}
+      state.collapsed = false;
     }
 
-    /* 正好在「只显示我提交的」审核列表页时，顺手把页面上的列表记到本机（不额外发请求） */
+    /* 正好在「只显示我提交的」审核列表页时，顺手读取页面上的列表（只在内存里，不额外发请求） */
     if (isSelfOnlyPage()) {
       var capture = function () {
         var live = scanLiveVerify();
         if (!live.length) return false;
         state.review = { items: live, at: Date.now(), source: "page", error: "" };
-        saveReview();
         render();
         return true;
       };
