@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "MC作者工具",
-  "version": "2.2.0",
+  "version": "2.2.1",
   "description": "作者向工具：CurseForge 作者后台的下载统计与更新优先级，MC百科作者项目热度、评论浏览与审核催审。",
   "permissions": ["storage"],
   "host_permissions": [

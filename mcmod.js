@@ -15,6 +15,7 @@
   var AUTHOR_KEY = "mcam:author";
   var SNAP_KEY = "mcam:snapshot";
   var HOT_KEY = "mcam:hot";
+  var REVIEW_KEY = "mcam:review";
   var HOT_TTL = 6 * 3600 * 1000;
   var COMMENT_TTL = 10 * 60 * 1000;
   var URGE_KEY = "mcam:urge";
@@ -55,6 +56,7 @@
     commentVisible: 30,
 
     review: { items: [], at: 0, source: "", error: "" },
+    reviewSeq: 0,
     reviewBusy: false,
     urging: false,
     urgeStop: false,
@@ -468,7 +470,6 @@
       state.comments = {};
       state.commentFilter = "all";
       state.commentVisible = 30;
-      state.review = { items: [], at: 0, source: "", error: "" };
     }
     state.mode = "main";
     state.fetching = true;
@@ -729,19 +730,20 @@
 
   async function loadReview() {
     if (state.reviewBusy) return;
-    var seq = state.authorSeq;
+    var seq = ++state.reviewSeq;
     state.reviewBusy = true;
     render();
     var live = scanLiveVerify();
     if (live.length) {
       state.review = { items: live, at: Date.now(), source: "page", error: "" };
       state.reviewBusy = false;
+      saveReview();
       render();
       return;
     }
     try {
       var html = await mcText("/verify.html?order=createtime&selfonly=1");
-      if (seq !== state.authorSeq) return;
+      if (seq !== state.reviewSeq) return;
       var parsed = M.parseVerifyHtml(html);
       var error = "";
       if (!parsed.items.length) {
@@ -750,12 +752,28 @@
         else if (!parsed.selfOnly) error = "读取不到「我提交的」列表，请在审核列表页打开面板";
         else error = "审核列表为空";
       }
-      state.review = { items: parsed.items, at: Date.now(), source: "fetch", error: error };
+      if (parsed.items.length || parsed.empty) {
+        state.review = { items: parsed.items, at: Date.now(), source: "fetch", error: error };
+        saveReview();
+      } else {
+        /* 未登录 / 读到的不是「我提交的」列表：保留本机已有记录，只提示这次刷新失败 */
+        state.review = Object.assign({}, state.review, { error: error || "读取不到审核列表" });
+      }
     } catch (e) {
-      state.review = { items: [], at: Date.now(), source: "fetch", error: (e && e.message) || "审核列表读取失败" };
+      state.review = Object.assign({}, state.review, { error: (e && e.message) || "审核列表读取失败" });
     }
     state.reviewBusy = false;
     render();
+  }
+
+  function saveReview() {
+    storeSet({
+      [REVIEW_KEY]: {
+        items: state.review.items,
+        at: state.review.at,
+        source: state.review.source
+      }
+    });
   }
 
   /* ---------- 催审 ---------- */
@@ -1054,9 +1072,10 @@
     var r = state.review;
     if (!r.at) {
       if (state.reviewBusy) return '<div class="empty">正在读取审核列表…</div>';
-      return '<div class="empty">还没有读取审核列表。<br>' +
-        "读取的是「只显示我提交的」审核项，只在你点击时抓取。<br>" +
-        '<button class="btn ghost sm" data-act="reload-review" style="margin-top:10px">读取审核列表</button></div>';
+      var errHtml = r.error ? '<div class="alert" style="margin-bottom:9px">' + esc(r.error) + "</div>" : "";
+      return errHtml + '<div class="empty">本机还没有审核列表记录。<br>' +
+        "审核列表会存在本机，平时打开直接显示；第一次需要到审核列表页（只显示我提交的）或点下面按钮读取一次。<br>" +
+        '<button class="btn ghost sm" data-act="reload-review" style="margin-top:10px">读取并保存到本机</button></div>';
     }
     var counts = { waiting: 0, passed: 0, rejected: 0, other: 0 };
     r.items.forEach(function (it) {
@@ -1100,7 +1119,7 @@
     if (r.error) {
       html += '<div class="alert" style="margin-top:10px">' + esc(r.error) + "</div>";
       html += '<div class="actions"><a class="btn ghost sm" href="' + esc(M.VERIFY_URL) + '" target="_blank" rel="noopener">打开审核列表页</a></div>';
-      return html;
+      if (!r.items.length) return html;
     }
 
     if (!r.items.length) {
@@ -1130,7 +1149,8 @@
       html += '<div class="note">站点的催审按钮当前全部不可用（未满 24 小时、已催过或当日额度用尽），面板不会绕过站点限制。</div>';
     }
 
-    html += '<div class="note">审核状态与条目来自站点审核列表（最近 100 条，只显示我提交的）。催审只在站点给出催审按钮时可用：提交满 24 小时后可催，之后每小时一次。</div>';
+    html += '<div class="note">审核列表保存在本机，上次更新：' + esc(r.at ? M.ago(r.at) : "—") +
+      "。平时直接读本机记录，不发请求；点「刷新列表」才从站点更新。催审只在站点给出催审按钮时可用：提交满 24 小时后可催，之后每小时一次。</div>";
     return html;
   }
 
@@ -1327,11 +1347,20 @@
   }
 
   async function init() {
-    var got = await storeGet([AUTHOR_KEY, HOT_KEY, URGE_KEY, SNAP_KEY]);
+    var got = await storeGet([AUTHOR_KEY, HOT_KEY, URGE_KEY, SNAP_KEY, REVIEW_KEY]);
     hotCache = got[HOT_KEY] && typeof got[HOT_KEY] === "object" ? got[HOT_KEY] : {};
     state.cooldowns = got[URGE_KEY] && typeof got[URGE_KEY] === "object" ? got[URGE_KEY] : {};
     var savedAuthor = got[AUTHOR_KEY];
     var snap = got[SNAP_KEY];
+    var savedReview = got[REVIEW_KEY];
+    if (savedReview && Array.isArray(savedReview.items)) {
+      state.review = {
+        items: savedReview.items,
+        at: Number(savedReview.at) || 0,
+        source: savedReview.source || "local",
+        error: ""
+      };
+    }
 
     if (savedAuthor && savedAuthor.id) {
       state.author = { id: String(savedAuthor.id), name: savedAuthor.name || String(savedAuthor.id) };
@@ -1341,17 +1370,29 @@
         state.dataAt = Number(snap.at) || 0;
       }
       state.mode = "main";
-      render();
-      return;
+    } else {
+      state.mode = "setup";
+      try {
+        if (!sessionStorage.getItem("mcam:autoopen")) {
+          sessionStorage.setItem("mcam:autoopen", "1");
+          state.collapsed = false;
+        }
+      } catch (e) {}
     }
 
-    state.mode = "setup";
-    try {
-      if (!sessionStorage.getItem("mcam:autoopen")) {
-        sessionStorage.setItem("mcam:autoopen", "1");
-        state.collapsed = false;
-      }
-    } catch (e) {}
+    /* 正好在「只显示我提交的」审核列表页时，顺手把页面上的列表记到本机（不额外发请求） */
+    if (isSelfOnlyPage()) {
+      var capture = function () {
+        var live = scanLiveVerify();
+        if (!live.length) return false;
+        state.review = { items: live, at: Date.now(), source: "page", error: "" };
+        saveReview();
+        render();
+        return true;
+      };
+      if (!capture()) setTimeout(capture, 2000);
+    }
+
     render();
   }
 
