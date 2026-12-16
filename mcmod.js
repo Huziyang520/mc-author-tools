@@ -29,6 +29,9 @@
 
   var state = {
     author: null,
+    boundAuthor: null, // 手动绑定并保存在本机的作者
+    pageAuthorId: "", // 当前页面如果是作者主页，记录页面作者 ID
+    tempActive: false, // 正在临时查看本页作者（不保存、不改绑定）
     mods: [],
     mode: "loading", // loading | setup | main | error
     tab: "mods",
@@ -340,6 +343,9 @@
   .empty{padding:24px 10px;text-align:center;color:var(--txt3);font-size:12px;line-height:1.7}
   .empty a{color:var(--accent)}
   .hint{font-size:10.5px;color:var(--txt4);line-height:1.6;margin-top:9px}
+  .tempbar{display:flex;align-items:center;gap:8px;margin:0 13px 9px;padding:8px 10px;border-radius:9px;
+    background:var(--accent-bg);border:1px solid rgba(59,167,255,.35);color:var(--txt2);font-size:11px;line-height:1.5}
+  .tempbar .t{flex:1;min-width:0}
 
   input.txt,select.sel{width:100%;padding:9px 11px;border-radius:10px;border:1px solid var(--line);
     background:var(--card);color:var(--txt);font-size:12.5px;outline:none;font-family:inherit}
@@ -439,12 +445,20 @@
   })();
 
   /* ---------- 数据：作者与热度 ---------- */
+  function detectPageAuthorId() {
+    var m = /^\/author\/(\d+)\.html/.exec(location.pathname);
+    return m ? m[1] : "";
+  }
+
   async function loadAuthor(id, opts) {
     opts = opts || {};
     var seq = ++state.authorSeq;
+    var temp = !!opts.temp;
+    state.tempActive = temp;
     var same = !opts.fresh && state.mode === "main" && state.author && String(state.author.id) === String(id);
     if (!same) {
-      var known = state.author && String(state.author.id) === String(id) ? state.author : null;
+      var known = state.author && String(state.author.id) === String(id) ? state.author
+        : (state.boundAuthor && String(state.boundAuthor.id) === String(id) ? state.boundAuthor : null);
       state.author = known || { id: String(id), name: String(id) };
       state.mods = [];
       state.dataAt = 0;
@@ -458,7 +472,10 @@
     state.hotState = "idle";
     state.commentBusy = false;
     state.reviewBusy = false;
-    storeSet({ [AUTHOR_KEY]: state.author });
+    if (!temp) {
+      state.boundAuthor = state.author;
+      storeSet({ [AUTHOR_KEY]: state.author });
+    }
     render();
     try {
       var html = await mcText("/author/" + encodeURIComponent(id) + ".html");
@@ -476,7 +493,10 @@
       state.mode = "main";
       state.dataAt = Date.now();
       state.fetching = false;
-      storeSet({ [AUTHOR_KEY]: state.author });
+      if (!temp) {
+        state.boundAuthor = state.author;
+        storeSet({ [AUTHOR_KEY]: state.author });
+      }
       render();
       await loadHot(!!opts.analyze);
       if (state.tab === "comments") loadComments();
@@ -842,22 +862,23 @@
 
   function renderPill() {
     var main, sub = "";
+    var tempTag = state.tempActive ? "临时查看 · " : "";
     if (state.mode === "error" || (state.error && !state.dataAt)) { main = "百科读取失败"; sub = "点开查看原因"; }
     else if (!state.author) { main = "百科作者工具"; sub = "点开填写作者 ID"; }
-    else if (state.fetching) { main = state.author.name; sub = "正在抓取作者主页…"; }
+    else if (state.fetching) { main = state.author.name; sub = state.tempActive ? "正在临时抓取本页作者…" : "正在抓取作者主页…"; }
     else if (state.hotState === "loading") {
       main = state.author.name;
-      sub = "读取热度 " + state.hotDone + "/" + state.hotTotal;
+      sub = tempTag + "读取热度 " + state.hotDone + "/" + state.hotTotal;
     } else if (state.error) {
       main = state.author.name;
       sub = "抓取失败，显示上次数据";
     } else {
       main = state.author.name;
       if (!state.dataAt) {
-        sub = "点开手动抓取分析";
+        sub = "点开查看";
       } else {
         var sum = M.sumHot(state.mods);
-        sub = state.mods.length + " 个项目" + (sum.counted ? " · 指数 " + M.fmtNum(sum.hot) : "");
+        sub = tempTag + state.mods.length + " 个项目" + (sum.counted ? " · 指数 " + M.fmtNum(sum.hot) : "");
       }
     }
     pill.innerHTML =
@@ -868,14 +889,14 @@
 
   function renderHead() {
     var sub = state.author
-      ? "MC百科 · " + state.author.name + (state.mods.length ? " · " + state.mods.length + " 个项目" : "")
+      ? "MC百科 · " + (state.tempActive ? "临时查看 · " : "") + state.author.name + (state.mods.length ? " · " + state.mods.length + " 个项目" : "")
       : "MC百科作者面板";
     var busy = state.fetching || state.hotState === "loading";
     var pct = state.hotState === "loading" && state.hotTotal ? Math.round((state.hotDone / state.hotTotal) * 100) : 0;
     return '<div class="head"><div style="min-width:0"><h1>MC作者工具</h1>' +
       '<div class="sub">' + esc(sub) + "</div></div><div class=\"spacer\"></div>" +
       (state.mode === "main"
-        ? '<button class="icon-btn" data-act="refresh" title="重新抓取并分析（不会自动抓取）"' + (busy ? " disabled" : "") + ">⟳</button>" +
+        ? '<button class="icon-btn" data-act="refresh" title="重新抓取并分析"' + (busy ? " disabled" : "") + ">⟳</button>" +
           '<button class="icon-btn" data-act="settings" title="更换作者">⚙</button>'
         : "") +
       '<button class="icon-btn" data-act="theme" title="日间 / 夜间">' + (state.theme === "light" ? ICON_MOON : ICON_SUN) + "</button>" +
@@ -893,9 +914,8 @@
   function renderMods() {
     if (!state.dataAt) {
       if (state.fetching) return '<div class="empty">正在抓取作者主页…</div>';
-      return '<div class="empty">还没有抓取 <b>' + esc(state.author ? state.author.name : "") + "</b> 的项目数据。<br>" +
-        "数据只在你点击按钮时抓取，不会自动读取。<br>" +
-        '<button class="btn ghost sm" data-act="refresh" style="margin-top:10px">抓取分析</button></div>';
+      return '<div class="empty">还没有抓取到 <b>' + esc(state.author ? state.author.name : "") + "</b> 的项目数据。<br>" +
+        '<button class="btn ghost sm" data-act="refresh" style="margin-top:10px">重新抓取</button></div>';
     }
 
     var sum = M.sumHot(state.mods);
@@ -958,7 +978,9 @@
     }).join("");
 
     html += '<div class="note">指数取模组页的「昨日指数」，按天更新；总浏览为站点统计。点击模组名可打开百科页面。<br>' +
-      "上次抓取：" + esc(state.dataAt ? M.ago(state.dataAt) : "—") + "。只在你点击「重新抓取分析」时更新，不会自动抓取。</div>";
+      "上次抓取：" + esc(state.dataAt ? M.ago(state.dataAt) : "—") + (state.tempActive
+        ? "。临时查看本页作者，离开本页后恢复绑定的作者，绑定不会被改动。"
+        : "。点「重新抓取分析」可手动更新。") + "</div>";
     return html;
   }
 
@@ -1127,7 +1149,7 @@
       (d ? '<button class="btn ghost" data-act="back">返回面板</button>' : "") +
       "</div>" +
       '<div class="hint">· 作者主页地址形如 <b>www.mcmod.cn/author/&lt;author-id&gt;.html</b>，把其中数字填进来即可。<br>' +
-      "· 保存后会记住这个作者，之后打开任何页面都默认用它；只有点「抓取分析 / 重新抓取分析」才会发请求。<br>" +
+      "· 保存后会记住这个作者，之后打开任何页面都默认用它并自动读取；在其他作者主页可点「临时抓取分析」临时查看，不会改绑定。<br>" +
       "· 只读取公开页面与站点公开接口；催审使用你已登录的账号。</div>" +
       "</div>";
   }
@@ -1143,6 +1165,21 @@
     if (state.tab === "comments") return alert + renderComments();
     if (state.tab === "review") return alert + renderReview();
     return alert + renderMods();
+  }
+
+  /* 只有当前页面是「其他作者」的主页时才出现：临时抓取本页作者，不保存、不改绑定 */
+  function renderTempBar() {
+    if (state.mode !== "main" || !state.boundAuthor) return "";
+    if (state.tempActive) {
+      return '<div class="tempbar"><span class="t">临时查看本页作者 <b>' + esc(state.author.name) + "</b>（ID " + esc(state.author.id) +
+        "），未更改绑定；离开本页后恢复绑定的作者。</span>" +
+        '<button class="mini" data-act="back-bound">返回绑定作者</button></div>';
+    }
+    if (state.pageAuthorId && String(state.pageAuthorId) !== String(state.boundAuthor.id)) {
+      return '<div class="tempbar"><span class="t">本页是其他作者（ID ' + esc(state.pageAuthorId) + "）。可临时抓取分析本页作者，不改绑定。</span>" +
+        '<button class="mini" data-act="temp-fetch">临时抓取分析</button></div>';
+    }
+    return "";
   }
 
   function render() {
@@ -1164,7 +1201,7 @@
         }).join("") + "</div>"
       : "";
 
-    panel.innerHTML = renderHead() + tabs + '<div class="body">' + renderBody() + "</div>" +
+    panel.innerHTML = renderHead() + renderTempBar() + tabs + '<div class="body">' + renderBody() + "</div>" +
       '<div class="foot"><span>数据：MC百科页面 · 本机只保存默认作者</span><span>' +
       (state.review.at ? "审核读取 " + M.ago(state.review.at) : "MC百科作者工具") + "</span></div>";
 
@@ -1202,7 +1239,7 @@
 
   function reloadAll() {
     if (!state.author || state.fetching || state.hotState === "loading") return;
-    loadAuthor(state.author.id, { analyze: true });
+    loadAuthor(state.author.id, { analyze: true, temp: state.tempActive });
   }
 
   panel.addEventListener("click", function (e) {
@@ -1218,6 +1255,18 @@
       return;
     }
     if (act === "refresh") { reloadAll(); return; }
+    if (act === "temp-fetch") {
+      if (!state.pageAuthorId) return;
+      state.tab = "mods";
+      loadAuthor(state.pageAuthorId, { analyze: true, fresh: true, temp: true });
+      return;
+    }
+    if (act === "back-bound") {
+      if (!state.boundAuthor) return;
+      state.tab = "mods";
+      loadAuthor(state.boundAuthor.id, { analyze: true, fresh: true });
+      return;
+    }
     if (act === "settings") { state.setupValue = ""; state.mode = "setup"; render(); return; }
     if (act === "back") { state.mode = "main"; render(); return; }
     if (act === "save") { submitSetup(); return; }
@@ -1323,9 +1372,11 @@
 
     var got = await storeGet([AUTHOR_KEY]);
     var savedAuthor = got[AUTHOR_KEY];
+    state.pageAuthorId = detectPageAuthorId();
 
     if (savedAuthor && savedAuthor.id) {
-      state.author = { id: String(savedAuthor.id), name: savedAuthor.name || String(savedAuthor.id) };
+      state.boundAuthor = { id: String(savedAuthor.id), name: savedAuthor.name || String(savedAuthor.id) };
+      state.author = state.boundAuthor;
       state.mode = "main";
     } else {
       state.mode = "setup";
@@ -1345,6 +1396,8 @@
     }
 
     render();
+    /* 绑定作者自动读取；只有本页是其他作者时，才需要手动点「临时抓取分析」 */
+    if (state.boundAuthor) await loadAuthor(state.boundAuthor.id, { analyze: true });
   }
 
   render();
